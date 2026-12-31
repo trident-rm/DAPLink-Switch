@@ -11,7 +11,7 @@
 ## 安装
 
 > [!NOTE]
-> 本文适用于 v3.2.0。安装后运行 `dap --version` 核对版本。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
+> 本文介绍当前源码。Linux 和 WSL 2 的 TUI 自动挂卸功能可按[方法三](#方法三)安装，v3.2.0 发布包仍需手动挂卸。安装后用 `dap tui --help` 查看是否支持 `--no-auto-mount`。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
 
 **从 v3.2.0 起**，用 `dap set` 或 TUI 应用 profile 时，即使地址和速率已匹配，也会将 `usb` 或 `slave` 切换为 `master`。要恢复原模式，请在重新插拔前运行 `dap undo` 或在 TUI 按 **U**。
 
@@ -53,7 +53,7 @@ dap list
 
 ## 试用终端界面
 
-在终端运行 `dap` 或 `dap tui`。**没有连接 Horco 时也可以浏览本地 profile。** 界面约每 2 秒检测设备并重读配置，按 R 可立即刷新。只要配置盘已挂载，接入设备后无需重启程序。
+在终端运行 `dap` 或 `dap tui`。**没有连接 Horco 时也可以浏览本地 profile。** 界面约每 2 秒检测设备并重读配置，按 **R** 可立即刷新。接入设备后无需重启程序。
 
 运行 `dap tui --demo-multi` 试一遍切换和撤销。按两次 **Tab** 选中第二台模拟烧录器主机（Bus 1-2），再按 **↓** 预览 Trident。对照「当前」和「目标」两行，模式将从 `usb` 变为 `master`，速率从 `500K` 变为 `2M`，地址保持 `1af12ab4`。此时还没有写入。
 
@@ -65,11 +65,11 @@ dap list
 
 WSL 2 只需安装 Linux 版。先在 Windows 用 `usbipd` [转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)，再在 WSL 中操作。普通 Linux 直接接入设备即可。
 
-1. 运行 `dap status`。若配置盘尚未挂载，运行 `dap mount`，再用 `dap status` 核对 USB 位置和序列号。
-2. 停止调试、烧录和串口通信，运行 `dap tui` 选择目标。
-3. 确认写入成功后，退出界面。用 `dap unmount` 卸载由 `dap` 挂载的盘，其他挂载点用原工具卸载。卸载成功后再手动重新插拔烧录器主机。
+1. 直接运行 `dap` 或 `dap tui`。启动时和接入新设备时，TUI 默认逐台挂载配置盘。需要授权时按系统 `sudo` 提示操作，取消后可按 **R** 重试。
+2. 停止调试、烧录和串口通信。核对 Bus ID 和序列号，按 **Enter** 应用选中的 profile。「已写入并校验」后仍可按 **U** 撤销或按 **Tab** 换台。
+3. **按 Q 退出，等终端报告对应配置盘已卸载，再手动重新插拔。** TUI 只卸载本次新挂的盘。若界面显示「由原工具卸载」，请用原工具卸载已有挂载。
 
-重新插拔后，在 WSL 中使用前需重新转发。若意外拔出留下旧挂载，下次 `dap mount` 会尝试清理占用目标位置、且由 `dap` v3.2.0 或更高版本登记过的残留。用 `dap mount --no-auto-unmount` 可跳过本次清理。设备已离线时也可用 `dap unmount` 清理，详见[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)。
+用 `dap tui --no-auto-mount` 或 `dap --no-auto-mount` 关闭本次 TUI 的自动挂载、残留清理和退出卸载。独立的 `status`、`list`、`set` 和 `undo` 命令仍需已挂载的配置盘。重新插拔后，WSL 需重新转发 USB。手动命令和意外拔线处理见[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)。
 
 ## 应用 profile
 
@@ -78,7 +78,7 @@ WSL 2 只需安装 Linux 版。先在 Windows 用 `usbipd` [转发 USB 设备](d
 > [!IMPORTANT]
 > **应用 profile 会将烧录器主机切到 `master` 模式。** 当前为 `usb` 或 `slave` 时，即使地址和速率都相同，也会写入模式。请先核对无线对端的设置。`rate = "keep"` 保留原速率，仍会切换模式。
 >
-> **看到「已写入并校验」后，必须手动重新插拔烧录器主机，配置才会生效。** Linux、macOS 和 WSL 2 先卸载或弹出配置盘。TUI 会在烧录器主机和 Profile 列表之间显示[三行黄色提醒（Linux 模拟截图）](docs/replug.png)。界面和 `dap status` 显示配置文件中的值，重新上电后仍需核对实际连接的目标板。
+> **必须手动重新插拔烧录器主机，配置才会生效。** 写入校验后按 TUI 的[三行黄色提醒（Linux 手动模式示例）](docs/replug.png)操作。Linux 和 WSL 2 等待配置盘卸载成功，macOS 先弹出配置盘。界面和 `dap status` 显示配置文件中的值，重新上电后仍需核对实际连接的目标板。
 
 ### 多台设备分别选择
 

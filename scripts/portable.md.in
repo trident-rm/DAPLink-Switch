@@ -23,7 +23,7 @@
 
 - Windows 可双击 `dap.exe` 进入终端界面。程序未签名。
 - WSL 2 使用 Linux 包，先按[转发说明](docs/reference.md#wsl-2-转发-usb-设备)用 `usbipd` 转发 USB 设备，无需另装 Windows 版。
-- Linux 和 WSL 2 中若配置盘尚未挂载，运行 `./dap mount`。切换完成后用 `./dap unmount` 卸载专用挂载点。其他位置的盘用原工具卸载。意外拔出后，`./dap mount` 默认尝试清理目标位置[已登记的残留挂载](docs/reference.md#linux-和-wsl-2-挂载配置盘)，可用 `--no-auto-unmount` 跳过本次清理。
+- Linux 和 WSL 2 直接运行 `./dap tui`。启动或接入设备时默认自动挂载，按需由系统 sudo 提示授权。按 Q 退出后等待本次新挂的盘卸载成功再拔线。已有挂载仍需由原工具卸载。用 `./dap tui --no-auto-mount` 关闭本次自动挂卸和残留清理。独立命令仍按需使用 [`./dap mount` 和 `./dap unmount`](docs/reference.md#linux-和-wsl-2-挂载配置盘)。
 - macOS 通用版支持 Apple 芯片和 Intel，使用临时签名，未经 Apple 公证。
 
 运行 `{command} config` 查看各文件用途和同步信息。请在 `profiles/local.toml` 中编写[自定义 profile](docs/reference.md#自定义-profile)，可指定速率或使用 `keep` 保持设备原速率。备份按设备分别保存在 [本地数据目录](docs/reference.md#本地数据)。
