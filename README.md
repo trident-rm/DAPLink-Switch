@@ -7,11 +7,10 @@
 
 ## 安装
 
-用 [Cargo](https://rustup.rs/) 安装并启动终端界面（TUI）。
+用 [Cargo](https://rustup.rs/) 安装 v3.3.0 版本：
 
 ```sh
 cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.3.0 --locked
-dap tui
 ```
 
 <details>
@@ -19,36 +18,46 @@ dap tui
 
 按系统下载，核对 [SHA256SUMS.txt](https://github.com/trident-rm/DAPLink-Switch/releases/latest/download/SHA256SUMS.txt) 后完整解压。
 
-| 系统 | 下载 | 在解压目录启动 |
-| --- | --- | --- |
-| Windows | [x64](https://github.com/trident-rm/DAPLink-Switch/releases/latest/download/daplink-switch-windows-x64.zip) | 双击 `dap.exe` |
+| 系统          | 下载                                                                                                                                                                                                                      | 在解压目录启动   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| Windows       | [x64](https://github.com/trident-rm/DAPLink-Switch/releases/latest/download/daplink-switch-windows-x64.zip)                                                                                                               | 双击 `dap.exe`   |
 | Linux / WSL 2 | [x64](https://github.com/trident-rm/DAPLink-Switch/releases/latest/download/daplink-switch-linux-x64.zip) · [ARM64](https://github.com/trident-rm/DAPLink-Switch/releases/latest/download/daplink-switch-linux-arm64.zip) | 运行 `./dap tui` |
-| macOS | [Apple 芯片与 Intel 通用版](https://github.com/trident-rm/DAPLink-Switch/releases/latest/download/daplink-switch-macos-universal.zip) | 运行 `./dap tui` |
+| macOS         | [Apple 芯片与 Intel 通用版](https://github.com/trident-rm/DAPLink-Switch/releases/latest/download/daplink-switch-macos-universal.zip)                                                                                     | 运行 `./dap tui` |
 
 Linux 可用 `uname -m` 查看架构，`x86_64` 选 x64，`aarch64` 选 ARM64。Windows 版未签名，macOS 版未经 Apple 公证。
 
 </details>
 
-## 第一次切换
+## 使用
 
-Linux 和 WSL 2 默认按需挂载，读写后立即卸载。需要授权时按 `sudo` 提示操作。WSL 2 每次接入都需[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。
+启动终端界面（TUI）：
+
+```sh
+dap
+```
+
+*勿使用 `sudo`。*
+
+### 第一次切换
+
+Linux 中默认会自动按需挂载、读写后立即卸载。需要授权时按 `sudo` 提示操作。WSL 2 每次接入都需用户自行[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。
 
 1. **按 S 同步团队配置**。同步失败时可[手动导入](docs/reference.md#手动导入)。
 2. 接入烧录器主机。多台时**按 Tab 选机**，核对 `›` 所指的 Bus ID 和序列号。
 3. **按 ↑ / ↓ 预览配置**，核对「当前」和「目标」的模式、地址和速率。写入会将模式设为 `master`，`keep` 只保留原速率。
 4. 停止调试、烧录和串口通信，**按 Enter 写入**。拔线前可**按 U 撤销**最近一次写入。
 
-### 什么时候可以拔线
+#### 什么时候可以拔线
 
 写入或撤销后，等界面显示「已写入并校验」，再按对应主机的提示操作。
 
-| 系统或提示 | 操作 |
-| --- | --- |
-| Windows | 直接重新插拔 |
-| macOS | 先在访达中弹出配置盘，再重新插拔 |
-| Linux / WSL 2「配置盘已卸载」 | 直接重新插拔，无需退出 TUI |
-| Linux / WSL 2「由原工具卸载」 | 用原工具卸载配置盘，成功后再拔线 |
-| Linux / WSL 2「卸载失败」 | **请勿拔线**。解除占用后按 **R** 重试卸载，不会重复写入 |
+| 系统或提示            | 操作                                                    |
+| --------------------- | ------------------------------------------------------- |
+| Windows               | 直接重新插拔                                            |
+| macOS                 | 先在访达中弹出配置盘，再重新插拔                        |
+| Linux「配置盘已卸载」 | 直接重新插拔，无需退出 TUI                              |
+| Linux「由原工具卸载」 | 用原工具卸载配置盘，成功后再拔线                        |
+| Linux「卸载失败」     | **请勿拔线**。解除占用后按 **R** 重试卸载，不会重复写入 |
 
 **重新插拔主机后配置才会生效。** 请核对实际连接的目标板。按 **Q** 退出 TUI。
 
