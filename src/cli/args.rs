@@ -21,6 +21,9 @@ pub struct Cli {
     /// 终端颜色
     #[arg(long, global = true, value_enum, default_value_t)]
     pub color: ColorChoice,
+    /// 本次 TUI 关闭鼠标操作，保留终端原生的文本选择
+    #[arg(long)]
+    no_mouse: bool,
     /// 本次 TUI 只使用已有挂载，关闭按需挂卸和残留清理
     #[cfg(target_os = "linux")]
     #[arg(long)]
@@ -65,6 +68,9 @@ pub(super) struct SyncArgs {
 
 #[derive(Args, Default)]
 pub(super) struct Interactive {
+    /// 关闭鼠标操作，保留终端原生的文本选择
+    #[arg(long)]
+    pub no_mouse: bool,
     /// 关闭自动挂卸和残留清理。默认按需挂载配置盘，读写后立即卸载
     #[cfg(target_os = "linux")]
     #[arg(long)]
@@ -130,9 +136,9 @@ pub(super) enum Command {
     },
     /// 撤销烧录器主机本次连接中的最近一次切换，恢复原模式
     Undo(WriteArgs),
-    /// 终端界面，Tab 切换烧录器主机，↑↓ 预览，Enter 应用
+    /// 终端界面，悬停预览，单击配置直接写入，也可用 Tab、↑↓ 和 Enter
     #[command(
-        after_help = "未连接烧录器主机时也可浏览 profile。S 同步，P 粘贴导入，R 刷新本地列表和设备。\n只有一台时自动选中，多台时按 Tab 选择。应用时切到 master。U 撤销，Q 或 Esc 退出。"
+        after_help = "未连接烧录器主机时也可浏览 profile。S 同步，P 粘贴导入，R 刷新本地列表和设备。\n只有一台时自动选中，多台时单击主机或按 Tab 选择。悬停 150 毫秒或按 ↑↓ 预览。\n单击配置行或按 Enter 直接写入并切到 master。U 撤销，Q 或 Esc 退出。"
     )]
     Tui(Interactive),
     /// 挂载 Linux / WSL 2 配置盘，必要时先清理目标位置已登记的失效挂载
@@ -178,6 +184,13 @@ impl Cli {
                 Command::Status(Query::default())
             }
         });
+        if self.no_mouse {
+            let Command::Tui(tui) = &mut command else {
+                anyhow::bail!("--no-mouse 只能用于交互式 TUI。");
+            };
+            ensure!(!tui.no_mouse, "--no-mouse 请只指定一次。");
+            tui.no_mouse = true;
+        }
         #[cfg(target_os = "linux")]
         if self.no_auto_mount {
             let Command::Tui(tui) = &mut command else {
@@ -237,6 +250,28 @@ impl Cli {
         };
         Ok((opts, command))
     }
+}
+
+#[test]
+fn mouse_capture_is_the_tui_default_only() -> Result<()> {
+    for (args, disabled) in [
+        (vec!["tui"], false),
+        (vec!["tui", "--no-mouse"], true),
+        (vec!["--no-mouse", "tui"], true),
+    ] {
+        let (_, Command::Tui(tui)) = Cli::try_parse_from(args)?.resolve()? else {
+            panic!("expected TUI")
+        };
+        assert_eq!(tui.no_mouse, disabled);
+    }
+    assert!(Cli::try_parse_from(["--no-mouse", "status"])?
+        .resolve()
+        .is_err());
+    assert!(Cli::try_parse_from(["status", "--no-mouse"]).is_err());
+    assert!(Cli::try_parse_from(["--no-mouse", "tui", "--no-mouse"])?
+        .resolve()
+        .is_err());
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "linux"))]

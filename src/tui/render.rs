@@ -2,10 +2,14 @@ mod bars;
 mod import;
 mod line;
 
-use super::Screen;
+use super::{
+    mouse::{Hit, List, Target, Window},
+    Screen,
+};
 use crate::{engine::Device, profiles::Profile};
 use crossterm::{
     cursor::MoveTo,
+    event::MouseEvent,
     queue,
     style::{available_color_count, ResetColor, SetBackgroundColor},
     terminal::{self, Clear, ClearType},
@@ -43,7 +47,7 @@ impl Columns {
         }
     }
 
-    fn heading(&self, title: &str, field: &str) -> Line {
+    fn heading(&self, title: &str, field: &str, right: usize) -> Line {
         let mut line = Line::new("", Paint(Muted, Panel));
         let inset = usize::from(self.name >= 16);
         line.at(
@@ -53,7 +57,8 @@ impl Columns {
         );
         line.at(self.name, field, line.base);
         line.at(self.address, "地址", line.base);
-        line.at(self.rate, "速率", line.base);
+        // The click warning needs two extra columns in a narrow window.
+        line.at(self.rate.min(right - 5), "速率", line.base);
         line
     }
 
@@ -108,9 +113,9 @@ impl Columns {
         line
     }
 
-    fn target(&self, d: &Device, preview: Option<&Profile>, width: usize) -> Line {
+    fn target(&self, d: &Device, screen: &Screen, width: usize) -> Line {
         let mut line = Line::new("", Paint(White, Teal));
-        if let Some(p) = preview {
+        if let Some(p) = screen.view.preview() {
             line.at(self.role - 1, " 目标 ", FOCUS);
             let target = p.target();
             let rate = target.rate.unwrap_or(&d.rate);
@@ -147,10 +152,12 @@ impl Columns {
             line.at(self.marker, undo.mode, line.base);
         } else {
             line.at(self.role - 1, " 目标 ", Paint(Muted, Panel));
-            let hint = if d.ready {
-                "用 ↑↓ 选择配置"
-            } else {
+            let hint = if !d.ready {
                 "暂不可写，仅供浏览"
+            } else if screen.mouse.enabled {
+                "悬停或按 ↑↓ 预览"
+            } else {
+                "用 ↑↓ 选择配置"
             };
             line.at(
                 self.name,
@@ -233,6 +240,7 @@ fn device_detail(screen: &Screen, cols: &Columns) -> String {
             text
         }
         None if view.state.devices.is_empty() => "可浏览本地配置，按 R 重新检测".into(),
+        None if screen.mouse.enabled => "单击主机或按 Tab 选机".into(),
         None => "按 Tab 选择烧录器主机".into(),
     }
 }
@@ -252,26 +260,42 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
         .filter(|_| !screen.writing && !screen.reading && v.needs_replug())
         .map(|d| bars::replug(d, width));
 
-    // Keep both lists and the diagnostic visible. At 40×13 the reminder
-    // can use the last line otherwise available for the profile description.
+    // Leave a scrollable host row beside the pinned host. In the smallest
+    // window with a replug reminder this takes the banner's last free line.
+    let interactive = screen.mouse.enabled && !screen.reading && !screen.writing;
+    let pin_host = interactive && selected.is_some() && devices.len() > 1;
     let show_target = selected.is_some_and(|d| !profiles.is_empty() || d.undo.address.is_some());
     let reminder_rows = reminder.as_ref().map_or(0, |rows| rows.len());
     let body = height - 4 - keys.len() - usize::from(show_target) - reminder_rows;
-    let notes = bars::messages(screen, width, (body - 3).clamp(1, 6));
-    let detail = row
-        .map(|i| {
-            let p = &profiles[i];
-            format!(
-                "[{}]    {} #{}    {}",
-                p.id,
-                p.source.label(),
-                p.index,
-                p.description
-            )
-        })
-        .unwrap_or_default();
-    let details = wrap(&detail, width - 2, (body - notes.len() - 2).min(3));
-    let room = body - notes.len() - details.len();
+    let hide_banner = pin_host && body == 3 && !screen.demo;
+    let body = body + usize::from(hide_banner);
+    let (notes, note_rows) = bars::messages(screen, width, (body - 3).clamp(1, 6));
+    // A hover must never move another profile under the pointer. Reserve the
+    // same number of rows across previews, including wrapped descriptions.
+    let limit = (body - note_rows - 2)
+        .saturating_sub(usize::from(pin_host))
+        .min(3);
+    let describe = |p: &Profile| {
+        let text = format!(
+            "[{}]    {} #{}    {}",
+            p.id,
+            p.source.label(),
+            p.index,
+            p.description
+        );
+        wrap(&text, width - 2, limit)
+    };
+    let details = row.map(|i| describe(&profiles[i])).unwrap_or_default();
+    let mut detail_rows = usize::from(limit > 0).max(details.len());
+    if interactive {
+        for p in profiles {
+            if detail_rows == limit {
+                break;
+            }
+            detail_rows = detail_rows.max(describe(p).len());
+        }
+    }
+    let room = body - note_rows - detail_rows;
 
     // A long list scrolls at the same spacing as a short one. Reclaim section
     // gaps first, switching to single-spaced rows only in short windows.
@@ -282,7 +306,10 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
         .saturating_sub(1 + (profiles.len().clamp(1, 3) - 1) * stride)
         .min(8);
     let visible = 1 + (remaining - gaps - 1) / stride;
-    let mut lines = vec![bars::banner(screen, label, width)];
+    let mut lines = Vec::with_capacity(height);
+    if !hide_banner {
+        lines.push(bars::banner(screen, label, width));
+    }
     // Give each of the eight optional blank lines a priority. The boundary
     // between the two lists stays visible the longest as the window shrinks.
     let space = |lines: &mut Vec<Line>, priority| {
@@ -299,29 +326,54 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     } else {
         "烧录器主机".into()
     };
-    let mut heading = cols.heading(&title, "配置");
+    let mut heading = cols.heading(&title, "配置", cols.marker);
     heading.at(cols.marker, "模式", heading.base);
+    let device_heading = lines.len();
     lines.push(heading);
     space(&mut lines, 6);
-    let start = first(devices.len(), active, slots);
+    let last_start = devices.len().saturating_sub(slots);
+    let start = screen.mouse.device_top.map_or_else(
+        || first(devices.len(), active, slots),
+        |i| i.min(last_start),
+    );
     if devices.is_empty() {
         lines.push(Line::new(
             "  未检测到 Horco V208 烧录器主机",
             Paint(Amber, Navy),
         ));
     }
-    for (i, d) in devices.iter().enumerate().skip(start).take(slots) {
-        if i > start && stride == 2 {
+    for slot in start..(start + slots).min(devices.len()) {
+        if slot > start && stride == 2 {
             lines.push(Line::default());
         }
-        lines.push(cols.host(d, Some(i) == active, profiles));
+        // Pin the selected host and its comparison at the edge if the wheel
+        // would otherwise scroll them out of sight.
+        let i = match active {
+            Some(i) if i.clamp(start, start + slots - 1) == slot => i,
+            _ => slot,
+        };
+        let d = &devices[i];
+        let mut line = cols.host(d, Some(i) == active, profiles);
+        if interactive && v.state.device(Some(&d.usb)).is_some() {
+            line.targets.push((0..width, Target::Device(i)));
+        }
+        lines.push(line);
         if Some(i) == active && show_target {
-            lines.push(cols.target(d, v.preview(), width));
+            lines.push(cols.target(d, screen, width));
         }
     }
     space(&mut lines, 8);
     let usb = device_detail(screen, &cols);
     lines.push(Line::new(&format!("  {}", clip(&usb, width - 2)), DIM));
+    if interactive && last_start > 0 && (slots > 1 || active.is_none()) {
+        for line in &mut lines[device_heading..] {
+            line.window = Some(Window {
+                list: List::Devices,
+                first: start,
+                last_start,
+            });
+        }
+    }
     if let Some(reminder) = reminder {
         lines.extend(reminder);
     }
@@ -335,21 +387,44 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
         Some(i) if cols.name >= 13 || count < 100 => format!("配置 {}/{count}", i + 1),
         Some(i) => format!("{} / {count}", i + 1),
     };
-    lines.push(cols.heading(&title, "来源"));
+    let profile_heading = lines.len();
+    let can_write = interactive && selected.is_some_and(|d| d.ready) && !profiles.is_empty();
+    let mut heading = cols.heading(&title, "来源", if can_write { width - 8 } else { width });
+    if can_write {
+        heading.at(width - 8, "单击写入", Paint(Amber, Panel));
+    }
+    lines.push(heading);
     space(&mut lines, 7);
     if profiles.is_empty() {
         lines.push(Line::new("  暂无可用的 profile", DIM));
     }
-    let start = first(count, row, visible);
+    let last_start = count.saturating_sub(visible);
+    let start = screen
+        .mouse
+        .profile_top
+        .map_or_else(|| first(count, row, visible), |i| i.min(last_start));
     for (i, p) in profiles.iter().enumerate().skip(start).take(visible) {
         if i > start && stride == 2 {
             lines.push(Line::default());
         }
         let current = selected.is_some_and(|d| d.matches(p));
-        lines.push(cols.profile(p, Some(i) == row, current));
+        let mut line = cols.profile(p, Some(i) == row, current);
+        if interactive {
+            line.targets.push((0..width, Target::Profile(i)));
+        }
+        lines.push(line);
     }
     space(&mut lines, 4);
     lines.extend(details.iter().map(|s| Line::new(&format!("  {s}"), DIM)));
+    if interactive {
+        for line in &mut lines[profile_heading..] {
+            line.window = Some(Window {
+                list: List::Profiles,
+                first: start,
+                last_start,
+            });
+        }
+    }
     space(&mut lines, 2);
 
     let footer = height - keys.len() - notes.len() - usize::from(gaps >= 5);
@@ -382,17 +457,41 @@ impl Renderer {
         out.flush()
     }
 
-    fn draw_to(
-        &mut self,
-        screen: &mut Screen,
-        label: &str,
-        (cols, rows): (u16, u16),
-        out: &mut impl Write,
-    ) -> io::Result<()> {
+    fn bounds(cols: u16) -> (u16, usize) {
         let margin = if cols >= 72 { 4 } else { 2 };
-        let width = (cols.saturating_sub(margin) as usize).min(116);
-        let x = (cols.saturating_sub(width as u16)) / 2;
-        let lines = if !fits((cols, rows)) {
+        let width = cols.saturating_sub(margin).min(116);
+        ((cols - width) / 2, width.into())
+    }
+
+    pub(super) fn hit(&self, event: MouseEvent) -> Hit {
+        let (left, width) = Self::bounds(self.size.0);
+        let Some(line) = self.previous.get(usize::from(event.row)) else {
+            return Hit::default();
+        };
+        let Some(column) = event.column.checked_sub(left) else {
+            return Hit::default();
+        };
+        let x = usize::from(column);
+        if x >= width {
+            return Hit::default();
+        }
+        Hit {
+            target: line
+                .targets
+                .iter()
+                .find(|(range, _)| range.contains(&x))
+                .map(|(_, target)| *target),
+            window: line.window,
+        }
+    }
+
+    pub(super) fn current(&self) -> io::Result<bool> {
+        Ok(fits(self.size) && self.size == terminal::size()?)
+    }
+
+    fn frame(screen: &mut Screen, label: &str, size: (u16, u16), width: usize) -> Vec<Line> {
+        let rows = usize::from(size.1);
+        if !fits(size) {
             let msg = if screen.paste.is_some() {
                 "请放大终端至 40 × 13，Esc 返回"
             } else {
@@ -400,24 +499,36 @@ impl Renderer {
             };
             vec![Line::new(&clip(msg, width), Paint(Amber, Navy))]
         } else if let Some(page) = &mut screen.paste {
-            paste_layout(page, screen.demo, width, rows.into())
+            paste_layout(page, screen.demo, width, rows, screen.mouse.hot)
         } else {
-            layout(screen, label, width, rows.into())
-        };
+            layout(screen, label, width, rows)
+        }
+    }
 
+    fn draw_to(
+        &mut self,
+        screen: &mut Screen,
+        label: &str,
+        size: (u16, u16),
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        let (x, width) = Self::bounds(size.0);
         // A resize invalidates column positions, margins and the scroll window.
         // Otherwise erase only changed lines, including any newly empty ones.
-        if self.size != (cols, rows) {
+        if self.size != size {
+            screen.mouse.cancel();
+            screen.mouse.recenter();
             if self.depth > 0 {
                 queue!(out, SetBackgroundColor(Navy.color(self.depth)))?;
             }
             queue!(out, MoveTo(0, 0), Clear(ClearType::All))?;
             self.previous.clear();
-            self.size = (cols, rows);
+            self.size = size;
         }
+        let lines = Self::frame(screen, label, size, width);
         for (y, line) in lines.iter().enumerate() {
             let old = self.previous.get(y);
-            if old == Some(line) || (old.is_none() && line.text.is_empty()) {
+            if old.map_or(line.text.is_empty(), |old| old.same_paint(line)) {
                 continue;
             }
             queue!(out, MoveTo(x, y as u16))?;

@@ -32,13 +32,13 @@ fn narrow_import_page_wraps_the_full_link_and_keeps_exit_visible() {
     };
     let url = source.url();
     let mut page = Page::new(source, Some("无法连接 GitHub。".into()));
-    let lines = paste_layout(&mut page, false, 38, 13);
+    let lines = paste_layout(&mut page, false, 38, 13, None);
     let text: String = lines.iter().map(|line| line.text.as_str()).collect();
     assert!(text.contains(&url));
     assert!(text.contains("等待粘贴") && text.contains("F2"));
     assert!(lines.last().unwrap().text.contains("↑↓"));
     page.scroll = usize::MAX;
-    let end = paste_layout(&mut page, false, 38, 13);
+    let end = paste_layout(&mut page, false, 38, 13, None);
     assert!(end
         .iter()
         .any(|line| line.text.contains("替换全部共享配置")));
@@ -423,3 +423,5 @@ fn redraw_skips_unchanged_rows_and_invalidates_them_on_resize() -> anyhow::Resul
     assert!(narrow.contains("1-1") && narrow.contains("1-2"));
     Ok(())
 }
+
+mod pointer;

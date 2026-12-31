@@ -2,7 +2,9 @@ use super::{
     line::{clip, wrap, Ink, Ink::*, Line, Paint, BAR, FOCUS},
     Screen,
 };
+use crate::tui::mouse::Target;
 use crate::{config, engine::Device, profiles::Profile};
+use crossterm::event::KeyCode;
 use unicode_width::UnicodeWidthStr;
 
 pub(super) fn banner(screen: &Screen, label: &str, width: usize) -> Line {
@@ -102,9 +104,14 @@ pub(super) fn shortcuts(screen: &Screen, width: usize) -> Vec<Line> {
     let d = screen.view.device();
     let undo = d.is_some_and(|d| d.ready && d.undo.address.is_some());
     let mut keys = vec![
-        ("↑↓", "选择", !screen.view.state.profiles.is_empty()),
-        ("Enter", "应用", hot == "Enter"),
-        ("U", "撤销", undo),
+        (
+            "↑↓",
+            "选择",
+            KeyCode::Down,
+            !screen.view.state.profiles.is_empty(),
+        ),
+        ("Enter", "应用", KeyCode::Enter, hot == "Enter"),
+        ("U", "撤销", KeyCode::Char('u'), undo),
         (
             "Tab",
             if width >= 72 {
@@ -112,32 +119,37 @@ pub(super) fn shortcuts(screen: &Screen, width: usize) -> Vec<Line> {
             } else {
                 "换台"
             },
+            KeyCode::Tab,
             screen.view.state.devices.len() > 1,
         ),
     ];
     if !screen.demo {
-        keys.push(("S", "同步", !screen.syncing));
+        keys.push(("S", "同步", KeyCode::Char('s'), !screen.syncing));
     }
     keys.extend([
-        ("P", "导入", !screen.syncing),
-        ("R", "刷新", true),
-        ("Q", "退出", true),
+        ("P", "导入", KeyCode::Char('p'), !screen.syncing),
+        ("R", "刷新", KeyCode::Char('r'), true),
+        ("Q", "退出", KeyCode::Char('q'), true),
     ]);
     let columns = if width >= 64 { keys.len() } else { 4 };
     keys.chunks(columns)
         .map(|group| {
             let used: usize = group
                 .iter()
-                .map(|(k, label, _)| k.width() + 1 + label.width())
+                .map(|(k, label, ..)| k.width() + 1 + label.width())
                 .sum();
             let space = width - used;
             let gap = (space.saturating_sub(2) / (group.len() - 1)).clamp(1, 6);
             let mut x = (space - gap * (group.len() - 1)) / 2;
             let mut line = Line::new("", BAR);
-            for &(key, label, enabled) in group {
+            for &(key, label, code, enabled) in group {
                 let disabled = screen.writing || (screen.reading && key != "Q") || !enabled;
+                let hovered = screen.mouse.hot == Some(code)
+                    || (code == KeyCode::Down && screen.mouse.hot == Some(KeyCode::Up));
                 let style = if disabled {
                     Paint(Muted, Navy)
+                } else if hovered {
+                    Paint(Navy, Mint)
                 } else if hot == key {
                     FOCUS
                 } else {
@@ -145,6 +157,15 @@ pub(super) fn shortcuts(screen: &Screen, width: usize) -> Vec<Line> {
                 };
                 // Borrow the space on either side of the key for its background.
                 let pad = usize::from(x > 0 && gap >= 2);
+                if !disabled {
+                    let mut start = x - pad;
+                    if code == KeyCode::Down {
+                        line.targets.push((start..x + 1, Target::Key(KeyCode::Up)));
+                        start = x + 1;
+                    }
+                    let end = x + key.width() + 1 + label.width();
+                    line.targets.push((start..end, Target::Key(code)));
+                }
                 let cap = if pad > 0 {
                     format!(" {key} ")
                 } else {
@@ -152,7 +173,17 @@ pub(super) fn shortcuts(screen: &Screen, width: usize) -> Vec<Line> {
                 };
                 line.at(x - pad, &cap, style);
                 x += key.width() + 1;
-                line.at(x, label, if disabled { Paint(Muted, Panel) } else { BAR });
+                line.at(
+                    x,
+                    label,
+                    if disabled {
+                        Paint(Muted, Panel)
+                    } else if hovered {
+                        style
+                    } else {
+                        BAR
+                    },
+                );
                 x += label.width() + gap;
             }
             line
@@ -227,13 +258,7 @@ fn status(screen: &Screen, compact: bool) -> (&'static str, Ink, String) {
             ("浏览", Cyan, "选定烧录器主机后，用 ↑↓ 预览切换。".into())
         };
     };
-    let hint = if screen.demo && compact {
-        "仅修改模拟设备。"
-    } else if screen.demo {
-        "模拟设备，不会访问 USB。"
-    } else {
-        "写入前请停止调试、烧录和串口通信。"
-    };
+    let hint = hint(screen, compact);
     if let Some(p) = v.preview() {
         if p.fixed_rate().is_some() && !config::known_rate(&d.rate) {
             return ("注意", Amber, "速率未知，只能应用 keep。".into());
@@ -244,9 +269,35 @@ fn status(screen: &Screen, compact: bool) -> (&'static str, Ink, String) {
     }
 }
 
-pub(super) fn messages(screen: &Screen, width: usize, limit: usize) -> Vec<Line> {
+fn hint(screen: &Screen, compact: bool) -> &'static str {
+    if screen.demo && compact {
+        "仅修改模拟设备。"
+    } else if screen.demo {
+        "模拟设备，不会访问 USB。"
+    } else {
+        "写入前请停止调试、烧录和串口通信。"
+    }
+}
+
+pub(super) fn messages(screen: &Screen, width: usize, limit: usize) -> (Vec<Line>, usize) {
     let (label, color, msg) = status(screen, width < 54);
-    wrap(&msg, width - 8, limit)
+    let rows = wrap(&msg, width - 8, limit);
+    let mut reserved = rows.len();
+    if let Some(d) = screen
+        .view
+        .device()
+        .filter(|d| d.ready && screen.mouse.enabled)
+    {
+        let hint = hint(screen, width < 54);
+        for profile in &screen.view.state.profiles {
+            if reserved == limit {
+                break;
+            }
+            let preview = format!("{}{hint}", change(d, profile));
+            reserved = reserved.max(wrap(&preview, width - 8, limit).len());
+        }
+    }
+    let lines = rows
         .iter()
         .enumerate()
         .map(|(i, text)| {
@@ -257,5 +308,6 @@ pub(super) fn messages(screen: &Screen, width: usize, limit: usize) -> Vec<Line>
             line.at(7, text, BAR);
             line
         })
-        .collect()
+        .collect();
+    (lines, reserved)
 }

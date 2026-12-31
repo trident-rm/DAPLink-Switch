@@ -111,6 +111,22 @@ impl View {
         self.previews.get(self.selected.as_ref()?)
     }
 
+    pub fn select_device(&mut self, row: usize) {
+        let usb = &self.state.devices[row].usb;
+        if self.state.device(Some(usb)).is_some() {
+            self.selected = Some(usb.clone());
+        }
+    }
+
+    pub fn select_profile(&mut self, row: usize) {
+        let profile = &self.state.profiles[row];
+        if let Some(usb) = &self.selected {
+            self.previews.insert(usb.clone(), profile.clone());
+        } else {
+            self.browsing = Some(profile.key());
+        }
+    }
+
     pub fn navigate(&mut self, key: KeyCode) {
         let devices = &self.state.devices;
         if key == KeyCode::Tab && !devices.is_empty() {
@@ -135,12 +151,7 @@ impl View {
             KeyCode::End => n - 1,
             _ => return,
         };
-        let profile = &self.state.profiles[row];
-        if let Some(usb) = &self.selected {
-            self.previews.insert(usb.clone(), profile.clone());
-        } else {
-            self.browsing = Some(profile.key());
-        }
+        self.select_profile(row);
     }
 
     pub fn action(&self, undo: bool) -> Result<(Device, Action)> {

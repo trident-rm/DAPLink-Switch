@@ -1,6 +1,7 @@
 //! The terminal owns the visible selection. The worker never picks a target.
 #[cfg(target_os = "linux")]
 mod authorize;
+mod mouse;
 mod paste;
 mod render;
 mod view;
@@ -25,7 +26,7 @@ use std::{
     io::{self, IsTerminal},
     path::PathBuf,
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use view::View;
 use worker::{Message, Request, Update};
@@ -34,9 +35,10 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 struct Terminal {
     colors: bool,
+    mouse: bool,
 }
 impl Terminal {
-    fn enter() -> Result<Self> {
+    fn enter(mouse: bool) -> Result<Self> {
         ensure!(
             io::stdin().is_terminal() && io::stdout().is_terminal(),
             "dap tui 需要交互式终端。脚本请使用 dap status --json。"
@@ -44,16 +46,31 @@ impl Terminal {
         terminal::enable_raw_mode()?;
         let guard = Self {
             colors: anstream::AutoStream::choice(&io::stdout()) != anstream::ColorChoice::Never,
+            mouse,
         };
         crossterm::style::force_color_output(guard.colors);
         execute!(io::stdout(), EnterAlternateScreen, Hide)?;
         #[cfg(unix)]
         execute!(io::stdout(), event::EnableBracketedPaste)?;
+        if mouse {
+            execute!(
+                io::stdout(),
+                event::EnableMouseCapture,
+                event::EnableFocusChange
+            )?;
+        }
         Ok(guard)
     }
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
+        if self.mouse {
+            let _ = execute!(
+                io::stdout(),
+                event::DisableFocusChange,
+                event::DisableMouseCapture
+            );
+        }
         #[cfg(unix)]
         let _ = execute!(io::stdout(), event::DisableBracketedPaste);
         if self.colors {
@@ -67,6 +84,7 @@ impl Drop for Terminal {
 #[derive(Default)]
 struct Screen {
     view: View,
+    mouse: mouse::Mouse,
     paste: Option<paste::Page>,
     notice: Option<Result<String>>,
     writing: bool,
@@ -84,6 +102,8 @@ impl Screen {
         {
             return false;
         }
+        self.mouse.cancel();
+        self.mouse.recenter();
         self.view.update(update.state);
         self.notice = update.result.map(|result| {
             self.writing = false;
@@ -111,6 +131,7 @@ impl Screen {
     }
 
     fn event(&mut self, event: Event, requests: &SyncSender<Request>) -> Result<bool> {
+        self.mouse.cancel();
         if let Some(page) = &mut self.paste {
             if page.handle(event, requests)? {
                 self.paste = None;
@@ -124,6 +145,11 @@ impl Screen {
                     return Ok(true);
                 }
                 if !self.reading {
+                    if matches!(key.code, KeyCode::Enter | KeyCode::Char('u' | 'U'))
+                        && !render::fits(terminal::size()?)
+                    {
+                        return Ok(false);
+                    }
                     self.key(key.code, requests)?;
                 }
             }
@@ -162,9 +188,6 @@ impl Screen {
                 }
             }
             KeyCode::Enter | KeyCode::Char('u' | 'U') => {
-                if !render::fits(terminal::size()?) {
-                    return Ok(());
-                }
                 match self.view.action(code != KeyCode::Enter) {
                     Err(e) => self.notice = Some(Err(e)),
                     Ok(change) => match requests.try_send(Request::Change(Box::new(change))) {
@@ -176,7 +199,18 @@ impl Screen {
                     },
                 }
             }
-            _ => self.view.navigate(code),
+            _ => {
+                match code {
+                    KeyCode::Tab => self.mouse.recenter(),
+                    KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Char('j' | 'k') => self.mouse.profile_top = None,
+                    _ => {}
+                }
+                self.view.navigate(code);
+            }
         }
         Ok(())
     }
@@ -190,6 +224,7 @@ fn interact(
 ) -> Result<u8> {
     let mut screen = Screen {
         demo: host.is_demo(),
+        mouse: mouse::Mouse::new(terminal.mouse),
         ..Screen::default()
     };
     let mut renderer = render::Renderer::new(terminal.colors);
@@ -201,6 +236,7 @@ fn interact(
             Ok(Message::Update(update)) => dirty |= screen.receive(*update),
             #[cfg(target_os = "linux")]
             Ok(Message::Refreshing) => {
+                screen.mouse.cancel();
                 screen.reading = true;
                 dirty = true;
             }
@@ -211,9 +247,10 @@ fn interact(
                     let _ = reply.send(Err(anyhow::anyhow!("请退出导入页后按 R 授权。")));
                     continue;
                 }
+                screen.mouse.cancel();
                 drop(terminal);
                 let result = authorize::sudo();
-                terminal = Terminal::enter()?;
+                terminal = Terminal::enter(screen.mouse.enabled)?;
                 renderer = render::Renderer::new(terminal.colors);
                 dirty = true;
                 let _ = reply.send(result);
@@ -221,18 +258,48 @@ fn interact(
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => bail!("检测任务已停止。"),
         }
+        dirty |= screen.hover(Instant::now());
         // Coalesce redraws when the terminal delivers a whole paste as keys.
         if dirty && (screen.paste.is_none() || !event::poll(Duration::ZERO)?) {
             renderer.draw(&mut screen, host.label())?;
             dirty = false;
         }
-        if !event::poll(Duration::from_millis(50))? {
+        if !event::poll(screen.mouse.timeout())? {
             continue;
         }
-        if screen.event(event::read()?, &requests)? {
-            break;
+        match event::read()? {
+            Event::Mouse(mouse) => {
+                if !screen.mouse.enabled {
+                    continue;
+                }
+                // The import page can have a pending redraw after a paste.
+                // Never dispatch a pointer event against the previous page.
+                if dirty {
+                    renderer.draw(&mut screen, host.label())?;
+                    dirty = false;
+                }
+                if matches!(
+                    mouse.kind,
+                    event::MouseEventKind::Down(_) | event::MouseEventKind::Up(_)
+                ) && !renderer.current()?
+                {
+                    screen.mouse.cancel();
+                    dirty = true;
+                    continue;
+                }
+                match screen.mouse_event(mouse, renderer.hit(mouse), Instant::now(), &requests)? {
+                    mouse::Effect::Quit => break,
+                    mouse::Effect::Redraw => dirty = true,
+                    mouse::Effect::None => {}
+                }
+            }
+            other => {
+                if screen.event(other, &requests)? {
+                    break;
+                }
+                dirty = true;
+            }
         }
-        dirty = true;
     }
     Ok(0)
 }
@@ -241,9 +308,10 @@ pub fn run(
     home: PathBuf,
     host: &(dyn Host + Sync),
     filter: &Filter,
+    mouse: bool,
     #[cfg(target_os = "linux")] auto_mount: bool,
 ) -> Result<u8> {
-    let terminal = Terminal::enter()?;
+    let terminal = Terminal::enter(mouse)?;
     #[cfg(target_os = "linux")]
     let closing = AtomicBool::new(false);
     #[cfg(target_os = "linux")]

@@ -21,6 +21,7 @@ def terminal(exe: Path, *args: str, quit_key: bytes = b"q"):
             [exe, "--color", "never", *args], stdin=slave, stdout=slave, stderr=slave
         )
         try:
+            transcript = bytearray()
 
             def expect(text: str, keys: bytes = b"") -> None:
                 if keys:
@@ -32,12 +33,20 @@ def terminal(exe: Path, *args: str, quit_key: bytes = b"q"):
                     wait = max(0, deadline - time.monotonic())
                     if not select.select([master], [], [], wait)[0]:
                         raise AssertionError(f"Missing {text!r} in {output!r}")
-                    output.extend(os.read(master, 65536))
+                    chunk = os.read(master, 65536)
+                    transcript.extend(chunk)
+                    output.extend(chunk)
 
             yield expect
             os.write(master, quit_key)
             assert app.wait(timeout=5) == 0
             assert termios.tcgetattr(slave) == original, "Terminal mode not restored"
+            while select.select([master], [], [], 0)[0]:
+                transcript.extend(os.read(master, 65536))
+            for mode in (1000, 1003, 1006, 1004):
+                prefix = f"\x1b[?{mode}".encode()
+                for suffix in (b"h", b"l"):
+                    assert (prefix + suffix in transcript) == ("--no-mouse" not in args)
         finally:
             if app.poll() is None:
                 app.kill()
@@ -45,6 +54,16 @@ def terminal(exe: Path, *args: str, quit_key: bytes = b"q"):
     finally:
         os.close(master)
         os.close(slave)
+
+
+def mouse(x: int, y: int, button: int = 0) -> bytes:
+    # Terminal SGR coordinates are one-based. Button 35 reports motion.
+    return f"\x1b[<{button};{x};{y}M".encode()
+
+
+def click(x: int, y: int) -> bytes:
+    down = mouse(x, y)
+    return down + down[:-1] + b"m"
 
 
 def main(exe: Path) -> None:
@@ -62,6 +81,23 @@ def main(exe: Path) -> None:
     finally:
         os.close(master)
         os.close(slave)
+
+    with terminal(exe, "--demo-multi", "tui", quit_key=click(84, 24)) as expect:
+        expect("烧录器主机 共 2 台")
+        expect("Bus 1-2 当前 未匹配", click(10, 7))
+        expect("目标 Central 375f0497", mouse(20, 16, 35))
+        # A click without any intervening motion applies the clicked row.
+        expect("已写入并校验 1af12ab7 2M，模式 master", click(20, 18))
+        expect("已写入并校验 1af12ab4 500K，模式 usb", click(30, 24))
+        expect("等待粘贴", click(63, 24))
+        expect("Bus 1-2 当前 未匹配", click(5, 24))
+        expect("目标 Trident 1af12ab4", mouse(25, 14, 35))
+        expect("已写入并校验 1af12ab4 2M，模式 master", b"\r")
+
+    with terminal(exe, "--demo", "--no-mouse") as expect:
+        expect("Bus 1-1 当前 Trident")
+        expect("请先用 ↑↓", click(10, 14) + b"\r")
+        expect("目标 Central 375f0497", b"j")
 
     with terminal(exe, "--demo", "tui") as expect:
         expect("Bus 1-1 当前 Trident 1af12ab4 2M master")

@@ -17,7 +17,7 @@ cd DAPLink-Switch
 
 ## 构建与审查
 
-推送到 `main` 或向 `main` 提交 PR 时，[ci.yml](.github/workflows/ci.yml) 在 Linux、Windows 和 macOS 上运行 Clippy、单元测试和离线切换测试。Linux 和 macOS 还会在伪终端中验证按键、预览、逐台写入与撤销，以及退出时恢复终端。Linux 另行检查格式、[Cargo.toml](Cargo.toml) 声明的最低支持版本和发布脚本。
+推送到 `main` 或向 `main` 提交 PR 时，[ci.yml](.github/workflows/ci.yml) 在 Linux、Windows 和 macOS 上运行 Clippy、单元测试和离线切换测试。Linux 和 macOS 还会在伪终端中验证按键、悬停预览、单击写入与撤销、`--no-mouse` 以及退出时恢复终端。Linux 另行检查格式、[Cargo.toml](Cargo.toml) 声明的最低支持版本和发布脚本。
 
 `--demo` 和 `--demo-multi` 仅供维护者调试和 CI 验收发行程序。它们在临时目录中运行，不接触真实 USB 或用户配置，界面明确标记为离线演示。请勿在用户文档、命令帮助或发行说明中介绍这两个参数。
 

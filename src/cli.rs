@@ -93,6 +93,7 @@ impl Options {
                 e.home,
                 host,
                 &target.filter,
+                !target.no_mouse,
                 #[cfg(target_os = "linux")]
                 !target.no_auto_mount,
             ),
