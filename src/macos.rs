@@ -1,6 +1,7 @@
 //! Resolve each mounted FAT volume's BSD name in IOKit and walk its own parents.
 use crate::{config, engine::Host, files::Port, usb::Usb};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
+use nusb::MaybeFuture;
 use std::{
     ffi::{c_void, CStr, CString, OsString},
     os::unix::{ffi::OsStringExt, fs::MetadataExt},
@@ -68,12 +69,13 @@ impl Node {
             }
         }
     }
-    fn number(&self, key: &CStr) -> Option<i32> {
+    fn number(&self, key: &CStr) -> Option<i64> {
         let val = self.prop(key)?;
-        let mut n = 0i32;
+        // A locationID can use the full unsigned 32-bit range.
+        let mut n = 0i64;
         unsafe {
             (CFGetTypeID(val.0) == CFNumberGetTypeID()
-                && CFNumberGetValue(val.0, 3, (&mut n as *mut i32).cast()))
+                && CFNumberGetValue(val.0, 4, (&mut n as *mut i64).cast()))
             .then_some(n)
         }
     }
@@ -171,8 +173,48 @@ fn bytes(arr: &[libc::c_char]) -> Vec<u8> {
         .collect()
 }
 
+pub(crate) fn usb_device(port: &Port) -> Result<nusb::DeviceInfo> {
+    // The registry ID identifies this connection, even with duplicate serials.
+    let location = u32::from_str_radix(&port.usb.bus_id, 16)?;
+    nusb::list_devices()
+        .wait()?
+        .find(|d| d.registry_entry_id() == port.arrival && d.location_id() == location)
+        .context("找不到配置盘对应的 USB 连接。")
+}
+
+pub(crate) fn unmount_for_restart(port: &Port) -> Result<()> {
+    let bsd = port.identity.as_bytes();
+    ensure!(
+        identity(bsd) == Some((port.usb.clone(), port.arrival)),
+        "配置盘身份已变化。"
+    );
+    // Unmount this FAT volume, without ejecting its composite USB parent.
+    let result = std::process::Command::new("/usr/sbin/diskutil")
+        .args(["unmount", &port.identity])
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "无法卸载配置盘，请关闭占用文件的程序。"
+    );
+    ensure!(
+        identity(bsd) == Some((port.usb.clone(), port.arrival))
+            && !System.scan()?.iter().any(|p| p.usb == port.usb),
+        "卸载后无法确认 USB 连接或配置盘状态。"
+    );
+    Ok(())
+}
+
 pub struct System;
 impl Host for System {
+    fn activate(
+        &self,
+        port: &Port,
+        previous: &config::Config,
+        expected: &[u8],
+    ) -> Result<Option<String>> {
+        crate::control::activate(port, previous, expected)
+    }
+
     fn label(&self) -> &'static str {
         "macOS USB"
     }

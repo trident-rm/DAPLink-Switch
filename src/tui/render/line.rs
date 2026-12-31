@@ -150,6 +150,9 @@ pub(super) fn clip(text: &str, width: usize) -> String {
 }
 
 pub(super) fn wrap(text: &str, width: usize, rows: usize) -> Vec<String> {
+    if rows == 0 {
+        return Vec::new();
+    }
     let text = clean(text.trim());
     let mut rest = text.as_str();
     let mut lines = Vec::new();

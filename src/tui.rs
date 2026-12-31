@@ -79,7 +79,8 @@ impl Screen {
         self.notice = update.result.map(|result| {
             self.writing = false;
             result.map(|(port, outcome)| {
-                self.view.finish_write(port, outcome.replug);
+                self.view
+                    .finish_write(port, outcome.changed, outcome.replug);
                 outcome.message
             })
         });

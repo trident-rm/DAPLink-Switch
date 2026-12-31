@@ -2,11 +2,7 @@ use super::{
     line::{clip, wrap, Ink, Ink::*, Line, Paint, BAR, FOCUS},
     Screen,
 };
-use crate::{
-    config,
-    engine::{Device, REPLUG},
-    profiles::Profile,
-};
+use crate::{config, engine::Device, profiles::Profile};
 use unicode_width::UnicodeWidthStr;
 
 pub(super) fn banner(screen: &Screen, label: &str, width: usize) -> Line {
@@ -44,6 +40,29 @@ pub(super) fn banner(screen: &Screen, label: &str, width: usize) -> Line {
         line.at(end + 2, auto, Paint(Cyan, Panel));
     }
     line
+}
+
+pub(super) fn replug(device: &Device, width: usize) -> [Line; 3] {
+    let title = format!("【重要】烧录器主机 Bus {}", device.usb.bus_id);
+    let (action, effect) = if cfg!(windows) {
+        (
+            "请手动重新插拔烧录器主机",
+            "重新上电后配置才会生效，请核对目标板！",
+        )
+    } else {
+        let eject = if cfg!(target_os = "macos") {
+            "请先弹出配置盘"
+        } else {
+            "请先卸载配置盘"
+        };
+        (eject, "手动重新插拔后，配置才会生效！")
+    };
+    [title.as_str(), action, effect].map(|text| {
+        let text = clip(text, width);
+        let mut line = Line::new("", Paint(Navy, Amber));
+        line.at((width - text.width()) / 2, &text, line.base);
+        line
+    })
 }
 
 // Only an explicit preview can make Enter the primary action. The initial
@@ -218,9 +237,8 @@ fn status(screen: &Screen, compact: bool) -> (&'static str, Ink, String) {
 }
 
 pub(super) fn messages(screen: &Screen, width: usize, limit: usize) -> Vec<Line> {
-    let replug = !screen.writing && screen.view.needs_replug();
     let (label, color, msg) = status(screen, width < 54);
-    let mut lines: Vec<_> = wrap(&msg, width - 8, limit - usize::from(replug))
+    wrap(&msg, width - 8, limit)
         .iter()
         .enumerate()
         .map(|(i, text)| {
@@ -231,15 +249,5 @@ pub(super) fn messages(screen: &Screen, width: usize, limit: usize) -> Vec<Line>
             line.at(7, text, BAR);
             line
         })
-        .collect();
-    if replug {
-        let important = "【重要】";
-        let prefix = if important.width() + REPLUG.width() <= width {
-            important
-        } else {
-            ""
-        };
-        lines.push(Line::new(&format!("{prefix}{REPLUG}"), Paint(Navy, Amber)));
-    }
-    lines
+        .collect()
 }

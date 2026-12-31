@@ -1,6 +1,6 @@
 [package]
 name = "daplink-switch"
-version = "3.1.0"
+version = "3.2.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Horco V208 wireless DAPLink profile switcher for Windows, WSL, Linux and macOS"
@@ -27,10 +27,11 @@ ureq = { version = "~3.5", default-features = false, features = ["rustls"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+nusb = "0.2.11"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
-  "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties",
+  "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Devices_Usb",
   "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
   "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Threading"
 ] }

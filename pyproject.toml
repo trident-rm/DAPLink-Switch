@@ -1,0 +1,20 @@
+[project]
+name = "daplink-switch-firmware"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = [
+    "pyelftools>=0.32",
+    "unicorn==2.1.4",
+]
+
+[project.scripts]
+build-fw = "firmware.build:main"
+check-fw = "firmware.check:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+module-name = "firmware"

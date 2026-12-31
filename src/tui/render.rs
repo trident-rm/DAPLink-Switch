@@ -229,12 +229,16 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     let row = v.row();
     let cols = Columns::new(width);
     let keys = bars::shortcuts(screen, width);
+    let reminder = selected
+        .filter(|_| !screen.writing && v.needs_replug())
+        .map(|d| bars::replug(d, width));
 
-    // Banner, both headings, USB detail, optional target, and the key bar.
-    // Always leave a row for each list, the profile detail and a diagnostic.
+    // Keep both lists and the diagnostic visible. At 40×13 the reminder
+    // can use the last line otherwise available for the profile description.
     let show_target = selected.is_some_and(|d| !profiles.is_empty() || d.undo.address.is_some());
-    let body = height - 4 - keys.len() - usize::from(show_target);
-    let notes = bars::messages(screen, width, (body - 3).min(6));
+    let reminder_rows = reminder.as_ref().map_or(0, |rows| rows.len());
+    let body = height - 4 - keys.len() - usize::from(show_target) - reminder_rows;
+    let notes = bars::messages(screen, width, (body - 3).clamp(1, 6));
     let detail = row
         .map(|i| {
             let p = &profiles[i];
@@ -299,6 +303,9 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     space(&mut lines, 8);
     let usb = device_detail(v, screen.demo, &cols);
     lines.push(Line::new(&format!("  {}", clip(&usb, width - 2)), DIM));
+    if let Some(reminder) = reminder {
+        lines.extend(reminder);
+    }
     space(&mut lines, 1);
 
     let count = profiles.len();

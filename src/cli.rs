@@ -1,6 +1,8 @@
 mod args;
 mod settings;
 
+#[cfg(target_os = "linux")]
+use crate::linux::mount::{self, Request};
 use crate::{
     engine::{Action, Demo, Engine, Host, Outcome, State, REPLUG},
     profiles,
@@ -66,7 +68,8 @@ impl Options {
             println!(
                 "{}",
                 serde_json::json!({"Ok":true,"Changed":reply.changed,
-                "Message":reply.message,"RadioVerified":false,"State":state})
+                "Message":reply.message,"RadioVerified":false,
+                "ReplugRequired":reply.replug,"State":state})
             );
         } else if !reply.message.is_empty() {
             let style = if reply.changed { SUCCESS } else { ACCENT };
@@ -89,16 +92,23 @@ impl Options {
             Command::Sync(args) => self.sync(&e.home, args),
             Command::Tui(target) => crate::tui::run(e.home, host, &target.filter),
             #[cfg(target_os = "linux")]
-            Command::Mount(ref m) | Command::Unmount(ref m) => {
-                use crate::linux::mount::{change, Action};
-                let action = if matches!(command, Command::Mount(_)) {
-                    Action::Mount
-                } else {
-                    Action::Unmount
-                };
-                let _lock = crate::files::session_lock(&e.home)?;
-                self.report(change(action, &m.filter, self.json)?, None)
-            }
+            Command::Mount {
+                no_auto_unmount,
+                args,
+            } => self.report(
+                mount::change(
+                    &e.home,
+                    &args.filter,
+                    self.json,
+                    Request::Mount { no_auto_unmount },
+                )?,
+                None,
+            ),
+            #[cfg(target_os = "linux")]
+            Command::Unmount(args) => self.report(
+                mount::change(&e.home, &args.filter, self.json, Request::Unmount)?,
+                None,
+            ),
             Command::Status(query) => {
                 let state = e.query(&query.filter)?;
                 if !self.json {
@@ -173,7 +183,7 @@ fn show(e: &Engine, state: &State) {
     let note = if e.host.is_demo() {
         "不会访问 USB"
     } else {
-        "写入后需手动重新插拔烧录器主机才能生效"
+        "配套固件可自动生效，其他情况请按提示重新插拔"
     };
     println!(
         "{HEADING}DAPLink{HEADING:#}  ·  {}  ·  {note}\n",

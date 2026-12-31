@@ -52,6 +52,7 @@ def package(tag: str, commit: str, artifacts: Path, output: Path) -> None:
     common = {
         "VERSION.txt": f"{tag}\n{commit}\n",
         "docs/reference.md": Path("docs/reference.md").read_bytes(),
+        "firmware/README.md": Path("firmware/README.md").read_bytes(),
         "docs/THIRD-PARTY-NOTICES.txt": third_party_notices(),
     }
     output.mkdir(parents=True, exist_ok=True)

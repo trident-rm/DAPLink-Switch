@@ -57,7 +57,7 @@ impl View {
         self.state = state;
     }
 
-    pub fn finish_write(&mut self, port: Port, replug: bool) {
+    pub fn finish_write(&mut self, port: Port, changed: bool, replug: bool) {
         if self
             .state
             .device(Some(&port.usb))
@@ -66,6 +66,8 @@ impl View {
             self.previews.remove(&port.usb);
             if replug {
                 self.pending_replug.insert(port.usb);
+            } else if changed {
+                self.pending_replug.remove(&port.usb);
             }
         }
     }

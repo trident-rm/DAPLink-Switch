@@ -11,7 +11,7 @@ cd DAPLink-Switch
 
 - `main` 用于日常开发。团队安装按版本标签固定。WSL 2 使用 Linux 版，用 `dap config` 定位[自定义 profile](docs/reference.md#自定义-profile)。
 - 团队维护[公开 Issue #1](https://github.com/trident-rm/DAPLink-Switch/issues/1) 正文中唯一的 TOML 清单。请勿提交真实设备配置、备份、个人路径或预编译程序。
-- 仓库只包含 Rust 工具、文档和测试。旧版应用、VS Code 扩展、硬件设计和探针固件单独维护。
+- 仓库包含 Rust 工具、[固件扩展和构建脚本](firmware/README.md)、文档和测试。原厂镜像和生成的固件不提交。
 
 配置迁移、命令行变更和验收场景见 [Profile 共享与同步设计](docs/profile-sync.md)。运行 `dap sync --dry-run` 可以检查已发布的 Issue 内容，不修改缓存。
 
@@ -30,22 +30,22 @@ cargo run --release --locked -- --demo-multi set trident --busid 1-2 --expect-ra
 在 Linux 或 macOS 上，构建完成后可单独运行终端测试。
 
 ```sh
-uv run --no-project --python '>=3.11' tests/tui_smoke.py target/release/dap
+uv run --locked tests/tui_smoke.py target/release/dap
 ```
 
-在 Linux 上复现其余检查时，使用 rustup 和 uv。发布脚本使用 Python 3.11 及以上版本的标准库，并调用 Git 和 Cargo。
+在 Linux 上复现其余检查时，使用 rustup 和 uv。根目录的 `pyproject.toml` 指定 Python 3.12 和固件依赖。修改依赖后运行 `uv lock` 并提交 `uv.lock`。发布脚本还会调用 Git 和 Cargo。
 
 ```sh
 rustup toolchain install 1.85.0 --profile minimal
 cargo +1.85.0 test --locked
-uv run --no-project python -B -m unittest discover -s tests
+uv run --locked python -m unittest discover -s tests
 ```
 
 自动化测试只使用临时配置和模拟设备。实机验收时，Windows 双击 `dap.exe`，其他平台运行 `./dap tui`。先不连接探针，确认可以浏览 profile。接入后查看自动检测结果，再按 R 验证手动刷新。只有一台时应自动选中，接入第二台后保持选择。按 Tab 切换并为各台选择不同的预览。拔出选中设备后，确认剩下的一台自动选中且旧预览已清除。单台重新插入时无需按 Tab。
 
-核对每台烧录器主机的模式、地址和速率。分别从 `usb` 和 `slave` 应用相同地址和速率的 profile，确认只将模式改为 `master`。在同一次连接中撤销并检查原模式。确认每次实际写入后都显示插拔提示，切换设备时提示随之切换，刷新时保留，重新插拔后清除。最后核对无线目标。
+核对每台烧录器主机的模式、地址和速率。分别从 `usb` 和 `slave` 应用相同地址和速率的 profile，确认只将模式改为 `master`。使用原厂固件时，在同一次连接中撤销并检查原模式，确认插拔提示随设备切换，刷新时保留，重新插拔后清除。使用配套固件时，验证同速率切换地址可撤销，重启后旧记录失效。最后核对无线目标。
 
-Linux 挂载测试使用临时的 sysfs、挂载表和模拟命令，不会调用 `sudo`。按[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)做实机验收时，检查以下场景。
+Linux 挂载测试使用临时的 sysfs、挂载表、本机登记和模拟命令，不会调用 `sudo`。用模拟测试覆盖意外拔出、原位置重连、换口、设备号复用、跳过自动清理和失败回滚。按[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)做实机验收时，检查以下场景。
 
 - 未挂载时，`dap status --json` 只给出提示。在另一个终端运行 `dap mount`，检查 TUI 能否自动发现已挂载设备。
 - 多支探针用 `--busid`、`--serial` 等条件唯一选择挂载对象。重复挂载应复用现有盘。由其他工具挂载的盘不可由 `dap unmount` 卸载。
@@ -58,8 +58,9 @@ Linux 挂载测试使用临时的 sysfs、挂载表和模拟命令，不会调�
 | `src/engine.rs`、`src/profiles.rs` | TOML 校验、profile 匹配、应用和撤销 |
 | `src/profiles/` | 本地配置迁移、共享清单获取、缓存与回滚、离线演示数据 |
 | `src/usb.rs` | USB 身份、设备筛选和备份目录命名 |
+| `src/control.rs`、`src/control/unix.rs`、`src/windows/control.rs` | 热切换和重启协议、USB 管理接口、回执和重连校验 |
 | `src/windows.rs` | Windows 配置盘与烧录器主机的 USB 身份识别、写入互斥 |
-| `src/linux.rs`、`src/linux/mount.rs` | Linux 与 WSL 2 的 USB 身份识别、配置盘挂载和卸载 |
+| `src/linux.rs`、`src/linux/mount.rs`、`src/linux/mount/record.rs` | Linux 与 WSL 2 的 USB 身份识别、配置盘挂载、登记、卸载和残留清理 |
 | `src/macos.rs` | macOS 挂载盘识别和 IOKit |
 | `src/cli/args.rs`、`src/cli.rs` | clap 参数解析、命令行与 JSON 输出 |
 | `src/tui.rs`、`src/tui/` | 终端事件、后台检测和写入、逐台预览和渲染 |
@@ -70,19 +71,19 @@ Linux 挂载测试使用临时的 sysfs、挂载表和模拟命令，不会调�
 
 ### 在本地准备并推送标签
 
-以 `3.1.0` 为例，实际操作时替换为要发布的新版本。
+以 `3.2.0` 为例，实际操作时替换为要发布的新版本。
 
-1. 将 `Cargo.toml` 中的 `[package].version` 改为 `3.1.0`，运行 `cargo check` 同步 `Cargo.lock`。检查锁文件差异，避免带入无关的依赖升级。
-2. 将 [README](README.md) 的 Cargo 安装示例同步到 `--tag v3.1.0`，按需更新升级说明。ZIP 下载链接始终指向最新正式版。完成[本地检查](#构建与审查)并核对改动。
+1. 将 `Cargo.toml` 中的 `[package].version` 改为 `3.2.0`，运行 `cargo check` 同步 `Cargo.lock`。检查锁文件差异，避免带入无关的依赖升级。
+2. 将 [README](README.md) 的 Cargo 安装示例同步到 `--tag v3.2.0`，按需更新升级说明。ZIP 下载链接始终指向最新正式版。完成[本地检查](#构建与审查)并核对改动。
 3. 用下列命令预检标签、提交版本变更并对该提交打标签。确认 `git status --short` 输出为空后再推送。
 
 ```sh
-uv run --no-project scripts/release.py check v3.1.0
-git add Cargo.toml Cargo.lock README.md
-git commit -m "release: prepare v3.1.0"
+uv run --locked scripts/release.py check v3.2.0
+git add Cargo.toml Cargo.lock README.md TEAM.md
+git commit -m "release: prepare v3.2.0"
 git status --short
-git tag v3.1.0 HEAD
-git push origin refs/tags/v3.1.0
+git tag v3.2.0 HEAD
+git push origin refs/tags/v3.2.0
 ```
 
 ### 自动检查与发布

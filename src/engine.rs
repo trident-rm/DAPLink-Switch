@@ -120,6 +120,14 @@ pub enum Action {
 }
 
 pub trait Host {
+    fn activate(
+        &self,
+        _port: &Port,
+        _previous: &config::Config,
+        _expected: &[u8],
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
     fn scan(&self) -> Result<Vec<Port>>;
     fn label(&self) -> &'static str;
     fn mount_hint(&self, _ports: &[Port]) -> String {
@@ -375,10 +383,16 @@ impl Engine<'_> {
             )
         })?;
 
-        let text = if self.host.is_demo() {
-            "仅更新了临时副本，没有访问 USB。"
+        // Hold the write locks across activation. A lost acknowledgement
+        // cannot undo a verified file write and must never trigger a retry.
+        let (replug, text) = if self.host.is_demo() {
+            (false, "仅更新了临时副本，没有访问 USB。".to_owned())
         } else {
-            ""
+            match self.host.activate(p, &cfg, &expected) {
+                Ok(Some(message)) => (false, message),
+                Ok(None) => (true, String::new()),
+                Err(err) => (true, format!("自动生效未确认，暂停烧录。{err:#} ")),
+            }
         };
         let rate = rate.unwrap_or("保持原速率");
         let note = if connection.is_none() {
@@ -388,7 +402,7 @@ impl Engine<'_> {
         };
         Ok(Outcome {
             changed: true,
-            replug: !self.host.is_demo(),
+            replug,
             message: format!("已写入并校验 {address} {rate}，模式 {mode}。{text}{note}"),
         })
     }

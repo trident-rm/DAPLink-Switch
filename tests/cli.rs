@@ -56,6 +56,13 @@ fn help_matches_each_command() {
     let root = help(&["--help"]);
     assert!(root.contains("DAPLink Switch") && root.contains("--color"));
     assert_eq!(root.contains("unmount"), cfg!(target_os = "linux"));
+    #[cfg(target_os = "linux")]
+    {
+        let mount = help(&["mount", "--help"]);
+        assert!(mount.contains("--no-auto-unmount") && mount.contains("残留"));
+        let unmount = help(&["unmount", "--help"]);
+        assert!(unmount.contains("残留") && !unmount.contains("--no-auto-unmount"));
+    }
     let set = help(&["set", "--help"]);
     assert!(set.contains("<ID>") && set.contains("--expect-rate") && set.contains("--busid"));
     assert!(set.contains("master") && set.contains("usb") && set.contains("slave"));

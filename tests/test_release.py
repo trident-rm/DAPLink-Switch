@@ -60,6 +60,7 @@ class PackageTests(unittest.TestCase):
                 )
                 self.assertIn(b"v1.2.3", zip_file.read(prefix + "README.md"))
                 self.assertTrue(zip_file.read(prefix + "docs/reference.md"))
+                self.assertTrue(zip_file.read(prefix + "firmware/README.md"))
                 self.assertIn(
                     b"crates.io",
                     zip_file.read(prefix + "docs/THIRD-PARTY-NOTICES.txt"),

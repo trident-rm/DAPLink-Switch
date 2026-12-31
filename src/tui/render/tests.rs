@@ -156,7 +156,7 @@ fn two_hosts() -> anyhow::Result<Screen> {
 }
 
 #[test]
-fn mode_only_preview_and_replug_banner_fit_even_without_color() -> anyhow::Result<()> {
+fn mode_only_preview_shows_the_change_even_without_color() -> anyhow::Result<()> {
     let mut screen = two_hosts()?;
     screen.demo = false;
     screen.view.state.devices[0].mode = "slave".into();
@@ -173,23 +173,85 @@ fn mode_only_preview_and_replug_banner_fit_even_without_color() -> anyhow::Resul
             .any(|l| l.text.contains("目标") && l.text.ends_with("master")));
         assert!(!lines.iter().any(|l| l.text.contains("无需写入")));
     }
+    Ok(())
+}
+
+#[test]
+fn replug_reminder_occupies_three_centered_rows_between_the_lists() -> anyhow::Result<()> {
+    let mut screen = two_hosts()?;
+    screen.demo = false;
+    screen.view.navigate(KeyCode::Tab);
     screen
         .view
-        .finish_write(screen.view.device().unwrap().port.clone(), true);
+        .finish_write(screen.view.device().unwrap().port.clone(), true, true);
     screen.notice = Some(Ok("已写入并校验".into()));
     for width in 38..=116 {
-        let lines = layout(&screen, "Linux", width, 13);
-        assert!(lines.iter().any(|l| l.text.contains("已写入并校验")));
-        assert!(lines.iter().any(|l| l.base == Paint(Navy, Amber)
-            && l.text.contains("手动重新插拔")
-            && l.text.contains("才会生效")));
-        assert!(lines.iter().all(|l| l.text.width() <= width));
-        assert!(lines.last().unwrap().text.contains("Q 退出"));
+        for height in [13, 14, 17, 24, 31] {
+            let lines = layout(&screen, "Linux", width, height);
+            assert_eq!(lines.len(), height);
+            let usb = lines
+                .iter()
+                .position(|l| l.text.contains("SN 0000DEAD"))
+                .unwrap();
+            let profiles = lines.iter().position(|l| l.text.contains("来源")).unwrap();
+            assert!(usb + 3 < profiles);
+            let alert = &lines[usb + 1..usb + 4];
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|l| l.base == Paint(Navy, Amber))
+                    .count(),
+                3
+            );
+            for line in alert {
+                assert!(line.base == Paint(Navy, Amber));
+                let left = line.text.len() - line.text.trim_start().len();
+                assert_eq!(left, (width - line.text.trim().width()) / 2);
+            }
+            assert_eq!(alert[0].text.trim(), "【重要】烧录器主机 Bus 1-1");
+            #[cfg(target_os = "linux")]
+            assert_eq!(alert[1].text.trim(), "请先卸载配置盘");
+            #[cfg(target_os = "macos")]
+            assert_eq!(alert[1].text.trim(), "请先弹出配置盘");
+            #[cfg(windows)]
+            assert_eq!(alert[1].text.trim(), "请手动重新插拔烧录器主机");
+            assert!(alert.iter().any(|l| l.text.contains("手动重新插拔")));
+            assert!(alert[2].text.contains("才会生效"));
+            assert!(lines[..usb].iter().any(|l| l.text.contains("当前")));
+            assert!(lines[..usb].iter().any(|l| l.text.contains("目标")));
+            assert!(lines[profiles + 1..]
+                .iter()
+                .any(|l| l.text.contains("Trident")));
+            assert!(lines[profiles + 1..]
+                .iter()
+                .any(|l| l.text.contains("已写入并校验")));
+            assert!(lines.iter().all(|l| l.text.width() <= width));
+            assert!(lines.last().unwrap().text.contains("Q 退出"));
+        }
     }
+    let compact = layout(&screen, "Linux", 38, 13);
+    assert!(!compact.iter().any(|l| l.text.contains("[trident]")));
+    let taller = layout(&screen, "Linux", 38, 14);
+    assert!(taller.iter().any(|l| l.text.contains("[trident]")));
+    screen.view.navigate(KeyCode::Tab);
+    let other = layout(&screen, "Linux", 76, 24);
+    assert!(!other.iter().any(|l| l.base == Paint(Navy, Amber)));
+    screen.view.navigate(KeyCode::Tab);
     screen.writing = true;
     let lines = layout(&screen, "Linux", 38, 13);
     assert!(lines.iter().any(|l| l.text.contains("请勿拔出")));
     assert!(!lines.iter().any(|l| l.text.contains("手动重新插拔")));
+    let port = screen.view.device().unwrap().port.clone();
+    screen.view.finish_write(port.clone(), false, false);
+    assert!(
+        screen.view.needs_replug(),
+        "no-op cannot clear a pending change"
+    );
+    screen.view.finish_write(port, true, false);
+    assert!(
+        !screen.view.needs_replug(),
+        "confirmed hot change clears the warning"
+    );
     Ok(())
 }
 
@@ -206,7 +268,7 @@ fn primary_shortcut_tracks_device_selection_preview_and_undo() -> anyhow::Result
     screen.writing = false;
     screen
         .view
-        .finish_write(screen.view.device().unwrap().port.clone(), false);
+        .finish_write(screen.view.device().unwrap().port.clone(), false, false);
     let undo = &mut screen.view.state.devices[0].undo;
     undo.mode = Some("slave".into());
     undo.address = Some("0123abcd".into());
