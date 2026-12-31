@@ -66,6 +66,17 @@ pub(super) fn change(
     filter: &Filter,
     (device, action): (Device, Action),
 ) -> Result<(Port, Outcome)> {
+    // The managed Linux TUI goes through Session::change. With automatic
+    // mounts disabled, even a firmware restart must leave the mount alone.
+    #[cfg(target_os = "linux")]
+    let outcome = engine.switch_locked(
+        filter,
+        &device,
+        action,
+        &crate::files::session_lock(&engine.home)?,
+        crate::linux::mount::activate_existing,
+    )?;
+    #[cfg(not(target_os = "linux"))]
     let outcome = engine.switch(filter, &device, action)?;
     Ok((device.port, outcome))
 }

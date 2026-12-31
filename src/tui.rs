@@ -87,6 +87,7 @@ struct Screen {
     mouse: mouse::Mouse,
     paste: Option<paste::Page>,
     notice: Option<Result<String>>,
+    lost_connection: bool,
     writing: bool,
     reading: bool,
     syncing: bool,
@@ -104,13 +105,40 @@ impl Screen {
         }
         self.mouse.cancel();
         self.view.update(update.state);
-        self.notice = update.result.map(|result| {
+        if let Some(result) = update.result {
             self.writing = false;
-            result.map(|(port, outcome)| {
-                self.view.finish_write(port, outcome.replug);
+            self.lost_connection = false;
+            self.notice = Some(result.map(|(port, outcome)| {
+                let bus = port.usb.bus_id.clone();
+                let retained = self
+                    .view
+                    .finish_write(port, outcome.changed, outcome.replug);
+                #[cfg(target_os = "linux")]
+                if outcome.unmount_failed && !retained {
+                    self.lost_connection = true;
+                    return format!(
+                        "Bus {bus} 卸载失败，请勿拔线。按 R 重试。{}",
+                        outcome.message
+                    );
+                }
+                if outcome.replug && !retained {
+                    // A reset can drop the original connection before the
+                    // worker publishes the result. Never warn on a new probe.
+                    self.lost_connection = true;
+                    return format!(
+                        "Bus {bus} 已写入，生效未确认。请核对原主机。{} {}",
+                        crate::engine::REPLUG,
+                        outcome.message
+                    );
+                }
+                if !retained && outcome.changed {
+                    return format!("Bus {bus} {}", outcome.message);
+                }
                 outcome.message
-            })
-        });
+            }));
+        } else if !self.lost_connection {
+            self.notice = None;
+        }
         if let Some(result) = update.synced {
             self.syncing = false;
             if let Some(page) = &mut self.paste {
@@ -158,6 +186,7 @@ impl Screen {
 
     fn key(&mut self, code: KeyCode, requests: &SyncSender<Request>) -> Result<()> {
         self.notice = None;
+        self.lost_connection = false;
         match code {
             KeyCode::Char('p' | 'P') if !self.syncing => {
                 if let Some(source) = &self.view.state.subscription {

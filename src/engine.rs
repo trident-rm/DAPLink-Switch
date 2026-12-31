@@ -114,9 +114,9 @@ impl State {
 pub const REPLUG: &str = if cfg!(windows) {
     "手动重新插拔烧录器主机后才会生效！"
 } else if cfg!(target_os = "macos") {
-    "先弹出配置盘，手动重新插拔后才会生效！"
+    "若配置盘仍挂载，请先弹出。手动重新插拔后才会生效！"
 } else {
-    "先卸载配置盘，手动重新插拔后才会生效！"
+    "若配置盘仍挂载，请先卸载。手动重新插拔后才会生效！"
 };
 
 #[derive(Default, Debug)]
@@ -124,6 +124,8 @@ pub struct Outcome {
     pub message: String,
     pub changed: bool,
     pub replug: bool,
+    #[cfg(target_os = "linux")]
+    pub unmount_failed: bool,
 }
 impl Outcome {
     pub fn note(msg: impl Into<String>) -> Self {
@@ -141,6 +143,14 @@ pub enum Action {
 }
 
 pub trait Host {
+    fn activate(
+        &self,
+        _port: &Port,
+        _previous: &config::Config,
+        _expected: &[u8],
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
     fn scan(&self) -> Result<Vec<Port>>;
     fn label(&self) -> &'static str;
     fn backup_connection(&self, port: &Port) -> Option<String> {
@@ -307,7 +317,13 @@ impl Engine<'_> {
         } else {
             Some(crate::windows::lock()?)
         };
-        self.switch_locked(filter, d, action, &files::session_lock(&self.home)?)
+        self.switch_locked(
+            filter,
+            d,
+            action,
+            &files::session_lock(&self.home)?,
+            |p, old, expected| self.host.activate(p, old, expected),
+        )
     }
 
     // The Linux TUI holds the same lock over mount, I/O and unmount.
@@ -317,6 +333,7 @@ impl Engine<'_> {
         d: &Device,
         action: Action,
         _lock: &fs::File,
+        activate: impl FnOnce(&Port, &config::Config, &[u8]) -> Result<Option<String>>,
     ) -> Result<Outcome> {
         let p = &d.port;
         ensure!(
@@ -412,10 +429,16 @@ impl Engine<'_> {
             )
         })?;
 
-        let text = if self.host.is_demo() {
-            "仅更新了临时副本，没有访问 USB。"
+        // Hold the write locks across activation. A lost acknowledgement
+        // cannot undo a verified file write and must never trigger a retry.
+        let (replug, text) = if self.host.is_demo() {
+            (false, "仅更新了临时副本，没有访问 USB。".to_owned())
         } else {
-            ""
+            match activate(p, &cfg, &expected) {
+                Ok(Some(message)) => (false, message),
+                Ok(None) => (true, String::new()),
+                Err(err) => (true, format!("自动生效未确认，暂停烧录。{err:#} ")),
+            }
         };
         let rate = rate.unwrap_or("保持原速率");
         let note = if connection.is_none() {
@@ -425,7 +448,9 @@ impl Engine<'_> {
         };
         Ok(Outcome {
             changed: true,
-            replug: !self.host.is_demo(),
+            replug,
+            #[cfg(target_os = "linux")]
+            unmount_failed: false,
             message: format!("已写入并校验 {address} {rate}，模式 {mode}。{text}{note}"),
         })
     }

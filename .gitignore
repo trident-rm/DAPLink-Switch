@@ -1,4 +1,8 @@
 /target/
+/.venv/
+__pycache__/
+/data/
+/refrence/
 /dist/
 *.exe
 *.pdb

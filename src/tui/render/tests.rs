@@ -183,7 +183,7 @@ fn replug_reminder_occupies_three_centered_rows_between_the_lists() -> anyhow::R
     screen.view.navigate(KeyCode::Tab);
     screen
         .view
-        .finish_write(screen.view.device().unwrap().port.clone(), true);
+        .finish_write(screen.view.device().unwrap().port.clone(), true, true);
     screen.notice = Some(Ok("已写入并校验".into()));
     for width in 38..=116 {
         for height in [13, 14, 17, 24, 31] {
@@ -241,6 +241,17 @@ fn replug_reminder_occupies_three_centered_rows_between_the_lists() -> anyhow::R
     let lines = layout(&screen, "Linux", 38, 13);
     assert!(lines.iter().any(|l| l.text.contains("请勿拔出")));
     assert!(!lines.iter().any(|l| l.text.contains("手动重新插拔")));
+    let port = screen.view.device().unwrap().port.clone();
+    screen.view.finish_write(port.clone(), false, false);
+    assert!(
+        screen.view.needs_replug(),
+        "no-op cannot clear a pending change"
+    );
+    screen.view.finish_write(port, true, false);
+    assert!(
+        !screen.view.needs_replug(),
+        "confirmed hot change clears the warning"
+    );
     Ok(())
 }
 
@@ -257,7 +268,7 @@ fn replug_steps_reflect_who_will_unmount_each_probe() -> anyhow::Result<()> {
         screen.view.state.devices[i].mount = mount;
         screen.view.navigate(KeyCode::Tab);
         let port = screen.view.device().unwrap().port.clone();
-        screen.view.finish_write(port, true);
+        screen.view.finish_write(port, true, true);
         for width in [38, 76] {
             let lines = layout(&screen, "Linux USB", width, 13);
             assert!(lines.iter().any(|l| l.text.trim() == expected));
@@ -278,14 +289,18 @@ fn failed_unmount_does_not_hide_the_write_or_suggest_unplugging() -> anyhow::Res
     device.ready = false;
     device.issue = "卸载失败，请勿拔线。按 R 重试。".into();
     let port = device.port.clone();
-    screen.view.finish_write(port, true);
     screen.notice = Some(Ok("已写入并校验".into()));
-    for width in [38, 76] {
-        let lines = layout(&screen, "Linux USB", width, 13);
-        for text in ["已写入并校验", "卸载失败，请勿拔线", "按 R 重试卸载"] {
-            assert!(lines.iter().any(|l| l.text.contains(text)), "{text}");
+    for replug in [true, false] {
+        screen.view.finish_write(port.clone(), true, replug);
+        assert_eq!(screen.view.needs_replug(), replug);
+        for width in [38, 76] {
+            let lines = layout(&screen, "Linux USB", width, 13);
+            for text in ["已写入并校验", "卸载失败，请勿拔线", "按 R 重试卸载"]
+            {
+                assert!(lines.iter().any(|l| l.text.contains(text)), "{text}");
+            }
+            assert!(!lines.iter().any(|l| l.text.contains("重新插拔")));
         }
-        assert!(!lines.iter().any(|l| l.text.contains("重新插拔")));
     }
     screen.reading = true;
     let lines = layout(&screen, "Linux USB", 38, 13);
@@ -307,7 +322,7 @@ fn primary_shortcut_tracks_device_selection_preview_and_undo() -> anyhow::Result
     screen.writing = false;
     screen
         .view
-        .finish_write(screen.view.device().unwrap().port.clone(), false);
+        .finish_write(screen.view.device().unwrap().port.clone(), false, false);
     let undo = &mut screen.view.state.devices[0].undo;
     undo.mode = Some("slave".into());
     undo.address = Some("0123abcd".into());

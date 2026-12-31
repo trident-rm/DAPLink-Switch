@@ -92,6 +92,158 @@ fn no_command(_: &Volumes, _: Action, _: Option<&Block>, _: &Path) -> Result<()>
 }
 
 #[test]
+fn hot_switch_and_undo_use_the_verified_mount_and_skip_noops() -> Result<()> {
+    let f = Fixture::connected()?;
+    let all = Filter::default();
+    let mut session = f.session(&all);
+    let state = session.refresh_with(false, no_prompt, f.cycle())?;
+    let set = |i: usize| {
+        (
+            state.devices[0].clone(),
+            Change::Set(state.profiles[i].clone()),
+        )
+    };
+    session.activate = |port, previous, expected, _| {
+        assert_eq!(port.bytes()?, expected);
+        assert_ne!(previous.address, config::parse(expected)?.address);
+        assert!(files::session_lock(port.root.parent().unwrap()).is_err());
+        Ok(Some("热切换".into()))
+    };
+    let (_, result) = session.change_with(set(1), no_prompt, f.cycle())?;
+    assert!(result.changed && !result.replug && result.message.contains("热切换"));
+    let device = session.state()?.devices.remove(0);
+    assert_eq!(device.undo.address.as_deref(), Some("1af12ab4"));
+    let (_, undo) = session.change_with((device, Change::Undo), no_prompt, f.cycle())?;
+    assert!(undo.changed && !undo.replug);
+    session.activate = |_, _, _, _| panic!("must not submit a no-op");
+    assert!(!session.change_with(set(0), no_prompt, f.cycle())?.1.changed);
+    f.detached(4)
+}
+
+#[test]
+fn reboot_releases_the_old_and_new_mount_once_each_and_expires_undo() -> Result<()> {
+    for firmware_fallback in [false, true] {
+        let f = Fixture::connected()?;
+        let all = Filter::default();
+        let mut session = f.session(&all);
+        let state = session.refresh_with(false, no_prompt, f.cycle())?;
+        session.activate = if firmware_fallback {
+            |_, _, _, restart| {
+                restart(Restart::Poll)?;
+                Ok(Some("固件回退重启".into()))
+            }
+        } else {
+            |port, _, expected, restart| {
+                assert_eq!(port.bytes()?, expected);
+                restart(Restart::Unmount)?;
+                restart(Restart::Poll)?;
+                restart(Restart::Poll)?;
+                Ok(Some("已重启".into()))
+            }
+        };
+        // Emulate the verified reconnect on the same bus and device number.
+        session.reconnect = |volumes, old, uid| {
+            assert_eq!(old.root, volumes.root(uid, &old.usb)?);
+            assert!(volumes.table()?.is_empty());
+            assert_eq!(fs::read_dir(&volumes.records)?.count(), 0);
+            fs::write(Path::new(&old.identity).join("diskseq"), "2")?;
+            Ok(block(volumes.sys, old.dev.unwrap()))
+        };
+        let mut operations = Vec::new();
+        let (original, outcome) = session.change_with(
+            (
+                state.devices[0].clone(),
+                Change::Set(state.profiles[1].clone()),
+            ),
+            no_prompt,
+            |_, op, disk, root| {
+                operations.push((op, disk.unwrap().diskseq.unwrap()));
+                f.command(op, root)
+            },
+        )?;
+        assert!(outcome.changed && !outcome.replug && outcome.message.contains("重启"));
+        assert_eq!(
+            operations,
+            [
+                (Action::Mount, 1),
+                (Action::Unmount, 1),
+                (Action::Mount, 2),
+                (Action::Unmount, 2),
+            ]
+        );
+        let current = session
+            .refresh_with(false, no_prompt, no_command)?
+            .devices
+            .remove(0);
+        assert_eq!(original.diskseq, Some(1));
+        assert_eq!(current.port.diskseq, Some(2));
+        assert_eq!(current.address, "375f0497");
+        assert!(current.ready && current.undo.address.is_none());
+        assert_eq!(current.mount, MountStatus::Unmounted);
+        f.detached(3)?;
+        session.close_with(no_prompt, no_command, |_| panic!("nothing pending"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn lost_acknowledgement_after_detach_preserves_the_verified_snapshot() -> Result<()> {
+    let f = Fixture::connected()?;
+    let all = Filter::default();
+    let mut session = f.session(&all);
+    let state = session.refresh_with(false, no_prompt, f.cycle())?;
+    session.activate = |port, _, _, restart| {
+        restart(Restart::Unmount)?;
+        fs::remove_file(port.path())?; // The old mount path is no longer readable.
+        bail!("回执丢失")
+    };
+    let (_, outcome) = session.change_with(
+        (
+            state.devices[0].clone(),
+            Change::Set(state.profiles[1].clone()),
+        ),
+        no_prompt,
+        f.cycle(),
+    )?;
+    assert!(outcome.changed && outcome.replug && outcome.message.contains("回执丢失"));
+    let current = session
+        .refresh_with(false, no_prompt, no_command)?
+        .devices
+        .remove(0);
+    assert!(current.ready && current.address == "375f0497");
+    f.detached(2)
+}
+
+#[test]
+fn borrowed_mount_allows_hot_switch_but_refuses_a_requested_restart() -> Result<()> {
+    let f = Fixture::connected()?;
+    let all = Filter::default();
+    let mut session = f.session(&all);
+    f.mounted(&f.managed())?;
+    let state = session.refresh_with(false, no_prompt, no_command)?;
+    session.activate = |_, _, _, _| Ok(Some("热切换".into()));
+    let (_, hot) = session.change_with(
+        (
+            state.devices[0].clone(),
+            Change::Set(state.profiles[1].clone()),
+        ),
+        no_prompt,
+        no_command,
+    )?;
+    assert!(hot.changed && !hot.replug);
+    session.activate = |_, _, _, restart| {
+        restart(Restart::Unmount)?;
+        panic!("must not restart a borrowed mount")
+    };
+    let current = session.state()?.devices.remove(0);
+    let (_, undo) = session.change_with((current, Change::Undo), no_prompt, no_command)?;
+    assert!(undo.changed && undo.replug && undo.message.contains("已有挂载"));
+    session.close_with(no_prompt, no_command, |_| panic!("borrowed mount"))?;
+    assert_eq!(f.volumes().table()?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn hotplug_reads_once_idle_rematches_local_profiles_and_r_rereads() -> Result<()> {
     let f = Fixture::connected()?;
     let all = Filter::default();
@@ -468,6 +620,86 @@ fn authentication_rechecks_identity_and_never_replays_a_write() -> Result<()> {
     let new = session.refresh_with(false, no_prompt, f.cycle())?;
     assert_eq!(new.devices[0].address, "375f0497");
     f.detached(3)
+}
+
+#[test]
+fn authorization_during_restart_only_retries_cleanup() -> Result<()> {
+    let f = Fixture::connected()?;
+    let all = Filter::default();
+    let mut session = f.session(&all);
+    let state = session.refresh_with(false, no_prompt, f.cycle())?;
+    session.activate = |_, _, _, restart| {
+        restart(Restart::Unmount)?;
+        panic!("cannot send a reset after dropping the write lock")
+    };
+    let authorized = Cell::new(false);
+    let (_, result) = session.change_with(
+        (
+            state.devices[0].clone(),
+            Change::Set(state.profiles[1].clone()),
+        ),
+        || {
+            let _lock = files::session_lock(f.tmp.path())?;
+            assert!(!authorized.replace(true));
+            Ok(())
+        },
+        |_, op, _, root| {
+            if op == Action::Unmount && !authorized.get() {
+                return Err(PasswordRequired.into());
+            }
+            f.command(op, root)
+        },
+    )?;
+    assert!(authorized.get() && result.changed && result.replug);
+    let device = session.state()?.devices.remove(0);
+    assert!(device.ready && device.address == "375f0497");
+    assert_eq!(device.undo.address.as_deref(), Some("1af12ab4"));
+    f.detached(2)
+}
+
+#[test]
+fn release_failure_never_replays_activation_or_permits_a_reset() -> Result<()> {
+    for hot in [false, true] {
+        let f = Fixture::connected()?;
+        let all = Filter::default();
+        let mut session = f.session(&all);
+        let state = session.refresh_with(false, no_prompt, f.cycle())?;
+        session.activate = if hot {
+            |_, _, _, _| Ok(Some("热切换".into()))
+        } else {
+            |_, _, _, restart| {
+                restart(Restart::Unmount)?;
+                panic!("cannot submit while the disk is busy")
+            }
+        };
+        let mut unmounts = 0;
+        let (_, outcome) = session.change_with(
+            (
+                state.devices[0].clone(),
+                Change::Set(state.profiles[1].clone()),
+            ),
+            no_prompt,
+            |_, op, _, root| match op {
+                Action::Mount => f.command(op, root),
+                Action::Unmount => {
+                    unmounts += 1;
+                    bail!("busy")
+                }
+            },
+        )?;
+        assert_eq!(unmounts, 1);
+        assert!(outcome.changed && outcome.replug != hot && outcome.unmount_failed);
+        let locked = session.state()?.devices.remove(0);
+        assert!(!locked.ready && locked.mount == MountStatus::UnmountFailed);
+        session.activate = |_, _, _, _| panic!("R must never activate");
+        let released = session.refresh_with(true, no_prompt, |_, op, _, root| {
+            assert_eq!(op, Action::Unmount);
+            f.command(op, root)
+        })?;
+        assert!(released.devices[0].ready && released.warning.is_empty());
+        f.detached(2)?;
+    }
+    Ok(())
 }
 
 #[test]

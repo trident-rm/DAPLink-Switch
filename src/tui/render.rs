@@ -273,7 +273,15 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     let cols = Columns::new(width);
     let keys = bars::shortcuts(screen, width);
     let reminder = selected
-        .filter(|_| !screen.writing && !screen.reading && v.needs_replug())
+        .filter(|_| !screen.writing && !screen.reading)
+        .filter(|_d| {
+            // Even a confirmed hot switch can leave a busy configuration disk.
+            #[cfg(target_os = "linux")]
+            if _d.mount == crate::engine::MountStatus::UnmountFailed {
+                return true;
+            }
+            v.needs_replug()
+        })
         .map(|d| bars::replug(d, width));
 
     // Leave a second host row beside the selected host. In the smallest

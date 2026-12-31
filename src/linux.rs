@@ -1,6 +1,6 @@
 //! Only accept actual FAT block devices. Walk from major:minor to the nearest USB parent.
 use crate::{engine::Host, files::Port, usb::Usb};
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use std::{
     fs,
     os::unix::{ffi::OsStringExt, fs::MetadataExt},
@@ -14,6 +14,15 @@ const SYS_BLOCK: &str = "/sys/dev/block";
 
 pub struct System;
 impl Host for System {
+    fn activate(
+        &self,
+        port: &Port,
+        previous: &crate::config::Config,
+        expected: &[u8],
+    ) -> Result<Option<String>> {
+        mount::activate_cli(port, previous, expected)
+    }
+
     fn label(&self) -> &'static str {
         "Linux USB"
     }
@@ -100,6 +109,37 @@ fn connection(usb: &Path) -> Option<String> {
     ))
 }
 
+fn usb_parent(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|d| d.join("idVendor").is_file())
+}
+
+pub(crate) fn usb_device(port: &Port) -> Result<nusb::DeviceInfo> {
+    let parent = usb_parent(Path::new(&port.identity)).context("无法定位配置盘的 USB 父设备。")?;
+    ensure!(
+        parent.file_name().and_then(|n| n.to_str()) == Some(&port.usb.bus_id)
+            && port.connection.is_some()
+            && connection(parent) == port.connection,
+        "配置盘的 USB 连接已变化。"
+    );
+    Ok(nusb::DeviceInfo::from_sysfs_path(parent)?)
+}
+
+// A hot switch normally keeps the volume mounted, but a radio error can
+// trigger a firmware reset. Flush pending FAT metadata on this volume only.
+pub(crate) fn sync_volume(port: &Port) -> Result<()> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let dir = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&port.root)?;
+    ensure!(Some(dir.metadata()?.dev()) == port.dev, "配置盘已变化。");
+    // SAFETY: the directory descriptor remains open throughout syncfs.
+    if unsafe { libc::syncfs(dir.as_raw_fd()) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("无法同步配置盘。");
+    }
+    Ok(())
+}
+
 // Partitions share their parent disk's sequence number. Keep the original
 // path and device number as well to distinguish partitions.
 fn diskseq(path: &Path) -> Option<u64> {
@@ -119,7 +159,7 @@ fn diskseq(path: &Path) -> Option<u64> {
 fn block(sys: &Path, dev: u64) -> Option<Block> {
     let key = format!("{}:{}", libc::major(dev), libc::minor(dev));
     let path = fs::canonicalize(sys.join(key)).ok()?;
-    let usb = path.ancestors().find(|d| d.join("idVendor").is_file())?;
+    let usb = usb_parent(&path)?;
     let field = |name: &str| {
         fs::read_to_string(usb.join(name))
             .ok()

@@ -145,6 +145,73 @@ pub(super) fn key(dev: u64) -> String {
 }
 
 #[test]
+fn restart_only_restores_a_unique_unmounted_new_connection() -> Result<()> {
+    let f = Fixture::new()?;
+    f.add("1-2", "sdb", f.dev + 1, SN)?;
+    let v = f.volumes();
+    let mut disks = candidates(&f.sys)?;
+    let old = Port {
+        usb: disks[0].usb.clone(),
+        connection: Some("before".into()),
+        root: f.managed(),
+        ..Default::default()
+    };
+    assert_eq!(v.root(UID, &old.usb)?, old.root);
+    assert_ne!(v.root(UID + 1, &old.usb)?, old.root);
+    disks[1].connection = Some("other port".into());
+    assert_eq!(v.restart_disk(&old, &disks[1..])?, None);
+    assert_eq!(v.restart_disk(&old, &disks)?, None);
+    disks[0].connection = old.connection.clone();
+    assert_eq!(v.restart_disk(&old, &disks)?, None);
+    disks[0].connection = Some("after".into());
+    assert_eq!(v.restart_disk(&old, &disks)?, Some(disks[0].clone()));
+    disks.push(disks[0].clone());
+    assert!(v.restart_disk(&old, &disks).is_err());
+    disks.pop();
+    f.mounted(&old.root)?;
+    assert_eq!(v.restart_disk(&old, &disks)?, None);
+    Ok(())
+}
+
+#[test]
+fn cli_restart_requires_the_written_mount_and_an_intact_registration() -> Result<()> {
+    let f = Fixture::new()?;
+    let v = f.volumes();
+    let disk = f.select(&Filter::default())?;
+    let attached = v
+        .remount(&disk, UID, |_, _, root| f.mounted(root))?
+        .unwrap();
+    let mut stale = attached.port.clone();
+    stale.arrival += 1;
+    let unexpected = |_: Action, _: Option<&Block>, _: &Path| -> Result<()> {
+        panic!("must not detach another mount")
+    };
+    assert!(v.unmount_for_restart(&stale, UID, unexpected).is_err());
+    let mut other = disk.clone();
+    other.connection = Some("previous".into());
+    v.register(UID, &other, &attached.mount)?;
+    assert!(v
+        .unmount_for_restart(&attached.port, UID, unexpected)
+        .is_err());
+    v.register(UID, &disk, &attached.mount)?;
+    v.unmount_for_restart(&attached.port, UID, |op, live, root| {
+        assert_eq!(op, Action::Unmount);
+        assert_eq!(live, Some(&disk));
+        assert_eq!(root, f.managed());
+        Ok(fs::write(&f.table, "")?)
+    })?;
+    assert!(v.table()?.is_empty());
+    assert_eq!(fs::read_dir(&v.records)?.count(), 0);
+    f.stale(true)?;
+    assert!(v
+        .unmount_for_restart(&attached.port, UID, unexpected)
+        .is_err());
+    assert!(v.remount(&disk, UID, unexpected).is_err());
+    assert_eq!(v.table()?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn select_whole_disk_or_unique_partition_by_usb_serial() -> Result<()> {
     let f = Fixture::new()?;
     assert_eq!(f.select(&Filter::default())?.dev, f.dev);

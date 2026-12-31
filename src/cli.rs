@@ -68,7 +68,8 @@ impl Options {
             println!(
                 "{}",
                 serde_json::json!({"Ok":true,"Changed":reply.changed,
-                "Message":reply.message,"RadioVerified":false,"State":state})
+                "Message":reply.message,"RadioVerified":false,
+                "ReplugRequired":reply.replug,"State":state})
             );
         } else if !reply.message.is_empty() {
             let style = if reply.changed { SUCCESS } else { ACCENT };
@@ -189,7 +190,7 @@ fn show(e: &Engine, state: &State) {
     let note = if e.host.is_demo() {
         "不会访问 USB"
     } else {
-        "写入后需手动重新插拔烧录器主机才能生效"
+        "配套固件可自动生效，其他情况请按提示重新插拔"
     };
     println!(
         "{HEADING}DAPLink{HEADING:#}  ·  {}  ·  {note}\n",

@@ -235,7 +235,7 @@ fn only_a_matching_left_click_can_submit_a_change() -> anyhow::Result<()> {
     click(&mut screen, renderer.hit(pos))?;
     assert!(rx.try_recv().is_err());
     screen.writing = false;
-    screen.view.finish_write(d.port, true);
+    screen.view.finish_write(d.port, true, true);
     let shifted = frame(&mut screen, size);
     // The reminder can put another target under the same coordinates.
     assert_eq!(shifted.hit(pos).target, Some(Target::Profile(1)));
@@ -284,7 +284,7 @@ fn device_wheel_cycles_unique_hosts_and_restores_each_preview() -> anyhow::Resul
         .extend([duplicate.clone(), duplicate]);
     screen.demo = false;
     let port = screen.view.device().unwrap().port.clone();
-    screen.view.finish_write(port, true);
+    screen.view.finish_write(port, true, true);
     screen.view.select_profile(2);
     for (kind, bus, profile) in [(ScrollUp, "1-2", "central"), (ScrollDown, "1-1", "tele")] {
         wheel(&mut screen, (40, 13), kind)?;

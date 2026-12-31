@@ -7,6 +7,7 @@ pub use session::Session;
 use super::{block, device_number, Block, Mount, MOUNTINFO, SYS_BLOCK};
 use crate::{
     config,
+    control::{self, Restart},
     engine::Outcome,
     files::{self, Port},
     usb::{Filter, Usb},
@@ -123,6 +124,22 @@ impl Volumes<'_> {
             run: Path::new("/run"),
             records: home.join("mounts"),
         }
+    }
+
+    fn restart_disk(&self, old: &Port, disks: &[Block]) -> Result<Option<Block>> {
+        let mut matches = disks.iter().filter(|disk| disk.usb == old.usb);
+        let Some(disk) = matches.next() else {
+            return Ok(None);
+        };
+        ensure!(matches.next().is_none(), "重启后匹配多个分区，已停止挂载。");
+        if old.connection.is_none()
+            || disk.connection.is_none()
+            || disk.connection == old.connection
+            || Self::lookup(&self.table()?, Some(disk.dev), &old.root)?.is_some()
+        {
+            return Ok(None);
+        }
+        Ok(Some(disk.clone()))
     }
 
     fn table(&self) -> Result<Vec<Mount>> {
@@ -574,6 +591,159 @@ pub fn change(home: &Path, filter: &Filter, json: bool, request: Request) -> Res
             },
         )
     })
+}
+
+fn exact(usb: &Usb) -> Filter {
+    Filter {
+        vid: Some(usb.vid.clone()),
+        pid: Some(usb.pid.clone()),
+        serial: Some(usb.serial.clone()),
+        bus_id: Some(usb.bus_id.clone()),
+    }
+}
+
+impl Volumes<'_> {
+    // The write lock is held. Never let a new lookup substitute another
+    // mount or clean offline residue when preparing a firmware reset.
+    fn unmount_for_restart(
+        &self,
+        port: &Port,
+        uid: u32,
+        mut run: impl FnMut(Action, Option<&Block>, &Path) -> Result<()>,
+    ) -> Result<()> {
+        let filter = exact(&port.usb);
+        let target = self.target(Request::Unmount, &filter, uid)?;
+        let disk = target.disk.context(NO_DISK)?;
+        let mounted = target.current.context("配置盘已卸载。")?;
+        ensure!(self.port(&disk, &mounted)? == *port, "配置盘已变化。");
+        if port.root == target.root {
+            self.apply(
+                Request::Unmount,
+                &filter,
+                uid,
+                Some(&disk),
+                |op, live, root| {
+                    ensure!(
+                        live == Some(&disk)
+                            && Self::lookup(&self.table()?, Some(disk.dev), root)?
+                                == Some(&mounted),
+                        "重启前配置盘或挂载记录已变化。"
+                    );
+                    run(op, live, root)
+                },
+            )?;
+        } else {
+            ensure!(
+                self.managed(uid, &port.root).is_none(),
+                "配置盘挂载点不匹配。"
+            );
+            // Only explicit CLI writes may ask UDisks to release a desktop mount.
+            let output = Command::new("/usr/bin/udisksctl")
+                .args(["unmount", "--no-user-interaction", "--block-device"])
+                .arg(source(&disk)?)
+                .output()
+                .context("无法用 udisksctl 卸载桌面配置盘。")?;
+            ensure!(
+                output.status.success(),
+                "无法卸载配置盘，请检查权限和文件占用。"
+            );
+        }
+        self.confirm_unmounted(&disk, &port.root)
+    }
+
+    fn confirm_unmounted(&self, disk: &Block, root: &Path) -> Result<()> {
+        ensure!(
+            block(self.sys, disk.dev).as_ref() == Some(disk)
+                && Self::lookup(&self.table()?, Some(disk.dev), root)?.is_none(),
+            "卸载后无法确认 USB 连接或配置盘状态。"
+        );
+        Ok(())
+    }
+
+    // Leave desktop automounts to the desktop. Only restore a dedicated
+    // mount after the new USB connection and its block node are both ready.
+    fn restart_candidate(&self, old: &Port, uid: u32) -> Result<Option<Block>> {
+        if old.root != self.root(uid, &old.usb)? {
+            return Ok(None);
+        }
+        let Some(disk) = self.restart_disk(old, &candidates(self.sys)?)? else {
+            return Ok(None);
+        };
+        if source(&disk).is_err() {
+            return Ok(None);
+        }
+        let info = super::usb_device(&disk.port())?;
+        ensure!(
+            control::matches_firmware(
+                old,
+                info.vendor_id(),
+                info.product_id(),
+                info.device_version()
+            ) && info
+                .serial_number()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&old.usb.serial)),
+            "重启后未识别到配套固件，已取消自动挂载。"
+        );
+        Ok(Some(disk))
+    }
+
+    fn remount(
+        &self,
+        disk: &Block,
+        uid: u32,
+        run: impl FnMut(Action, Option<&Block>, &Path) -> Result<()>,
+    ) -> Result<Option<Attached>> {
+        self.apply(
+            Request::Mount {
+                no_auto_unmount: true,
+            },
+            &exact(&disk.usb),
+            uid,
+            Some(disk),
+            run,
+        )
+        .map(|(_, attached)| attached)
+    }
+}
+
+pub(super) fn activate_cli(
+    port: &Port,
+    previous: &config::Config,
+    expected: &[u8],
+) -> Result<Option<String>> {
+    let v = Volumes::system(&crate::data_dir()?);
+    let uid = ids().0;
+    let run = |op, disk: Option<&Block>, root: &Path| v.execute(op, disk, root, Mode::Quiet);
+    control::activate(port, previous, expected, &mut |step| {
+        match step {
+            Restart::Unmount => v.unmount_for_restart(port, uid, run)?,
+            Restart::Poll => {
+                if let Some(disk) = v.restart_candidate(port, uid)? {
+                    v.remount(&disk, uid, run)
+                        .context("重启后未能恢复挂载，请运行 dap mount 并核对配置。")?;
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+fn preserve_mount(step: Restart) -> Result<()> {
+    // A hot switch may itself fall back to a firmware reset. Wait for
+    // external mounts in that case without taking ownership of them.
+    ensure!(
+        matches!(step, Restart::Poll),
+        "需要重启主机，TUI 不会卸载已有挂载。"
+    );
+    Ok(())
+}
+
+pub(crate) fn activate_existing(
+    port: &Port,
+    previous: &config::Config,
+    expected: &[u8],
+) -> Result<Option<String>> {
+    control::activate(port, previous, expected, &mut preserve_mount)
 }
 
 #[cfg(test)]

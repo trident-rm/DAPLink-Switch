@@ -225,6 +225,7 @@ fn status(screen: &Screen, compact: bool) -> (&'static str, Ink, String) {
     }
     if let Some(result) = &screen.notice {
         return match result {
+            Ok(s) if screen.lost_connection => ("注意", Amber, s.clone()),
             Ok(s) => ("完成", Mint, s.clone()),
             Err(e) => ("错误", Red, format!("{e:#}")),
         };

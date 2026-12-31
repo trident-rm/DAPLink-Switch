@@ -64,6 +64,11 @@ class PackageTests(unittest.TestCase):
                 self.assertIn("按 S", readme)
                 self.assertIn("## 交互界面", reference)
                 self.assertNotIn("--demo", readme + reference)
+                self.assertTrue(zip_file.read(prefix + "firmware/README.md"))
+                self.assertIn("firmware/README.md", readme)
+                self.assertIn("热切换", readme)
+                self.assertIn("重启", readme)
+                self.assertIn("ReplugRequired", reference)
                 instructions = {
                     "windows": ["双击 `dap.exe`", r".\dap.exe tui"],
                     "linux": ["WSL 2", "sudo", "卸载失败", "--no-auto-mount"],

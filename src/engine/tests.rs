@@ -36,6 +36,47 @@ fn setup() -> Result<(tempfile::TempDir, Fake)> {
     ))
 }
 
+#[test]
+fn activate_once_only_after_readback_and_preserve_changed_on_timeout() -> Result<()> {
+    struct Managed(Fake, Cell<usize>);
+    impl Host for Managed {
+        fn scan(&self) -> Result<Vec<Port>> {
+            self.0.scan()
+        }
+        fn label(&self) -> &'static str {
+            "test"
+        }
+        fn activate(
+            &self,
+            port: &Port,
+            _previous: &config::Config,
+            expected: &[u8],
+        ) -> Result<Option<String>> {
+            assert_eq!(port.bytes()?, expected);
+            self.1.set(self.1.get() + 1);
+            ensure!(self.1.get() == 1, "timeout");
+            Ok(Some("activated".into()))
+        }
+    }
+    let (tmp, fake) = setup()?;
+    let host = Managed(fake, Cell::new(0));
+    let e = Engine {
+        home: tmp.path().join("state"),
+        host: &host,
+    };
+    let f = Filter::default();
+    let first = e.state()?.devices.remove(0);
+    assert!(!e.switch(&f, &first, set("trident"))?.changed);
+    assert_eq!(host.1.get(), 0);
+    let ok = e.switch(&f, &first, set("central"))?;
+    assert!(ok.changed && !ok.replug && ok.message.contains("activated"));
+    assert!(e.switch(&f, &first, set("central")).is_err());
+    let pending = e.switch(&f, &e.state()?.devices.remove(0), Action::Undo)?;
+    assert!(pending.changed && pending.replug && pending.message.contains("timeout"));
+    assert_eq!(host.1.get(), 2);
+    Ok(())
+}
+
 fn demo_profiles() -> Vec<Profile> {
     profiles::parse(profiles::DEMO.as_bytes(), profiles::Source::Shared).unwrap()
 }

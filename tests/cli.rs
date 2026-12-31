@@ -67,6 +67,8 @@ fn help_matches_each_command() {
     assert!(set.contains("<ID>") && set.contains("--expect-rate") && set.contains("--busid"));
     assert!(set.contains("master") && set.contains("usb") && set.contains("slave"));
     assert!(set.contains("写入并校验成功后"));
+    assert!(set.contains("配套固件") && set.contains("手动插拔"));
+    assert!(set.contains("Linux 和 WSL 2 执行 dap set 前需挂载配置盘"));
     let tui = help(&["tui", "--help"]);
     assert!(tui.contains("烧录器主机") && tui.contains("只有一台时自动选中"));
     assert_eq!(tui.contains("--no-auto-mount"), cfg!(target_os = "linux"));
@@ -257,6 +259,8 @@ fn set_uses_profile_id_only() {
         assert_eq!(d["Rate"], "2M");
         assert!(d.get("Id").is_none() && d.get("UndoId").is_none());
         assert_eq!(out["Changed"], id != "trident");
+        assert_eq!(out["ReplugRequired"], false);
+        assert_eq!(out["RadioVerified"], false);
         if id != "trident" {
             assert_eq!(d["UndoAddress"], "1af12ab4");
             assert_eq!(d["UndoRate"], "2M");
