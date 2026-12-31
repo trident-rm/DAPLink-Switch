@@ -215,8 +215,10 @@ impl Volumes<'_> {
             .port(self.sys)
             .context("无法核对挂载盘的 USB 身份。")?;
         ensure!(
-            p.usb == disk.usb
+            p.dev == Some(disk.dev)
+                && p.usb == disk.usb
                 && p.connection == disk.connection
+                && p.diskseq == disk.diskseq
                 && Path::new(&p.identity) == disk.path,
             "挂载盘的 USB 身份已变化。"
         );

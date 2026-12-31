@@ -51,6 +51,22 @@ struct Block {
     path: PathBuf,
     usb: Usb,
     connection: Option<String>,
+    diskseq: Option<u64>,
+}
+
+impl Block {
+    // An unmounted snapshot carries the connection identity only. It cannot
+    // be used for I/O until a fresh mount has been checked.
+    fn port(&self) -> Port {
+        Port {
+            usb: self.usb.clone(),
+            connection: self.connection.clone(),
+            diskseq: self.diskseq,
+            identity: self.path.to_string_lossy().into_owned(),
+            dev: Some(self.dev),
+            ..Port::default()
+        }
+    }
 }
 
 fn device_number(key: &str) -> Option<u64> {
@@ -80,6 +96,23 @@ fn connection(usb: &Path) -> Option<String> {
     ))
 }
 
+// Partitions share their parent disk's sequence number. Keep the original
+// path and device number as well to distinguish partitions. This in-memory
+// check does not change the USB identity used for backup and undo.
+fn diskseq(path: &Path) -> Option<u64> {
+    let disk = if path.join("partition").is_file() {
+        path.parent()?
+    } else {
+        path
+    };
+    fs::read_to_string(disk.join("diskseq"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|&seq| seq != 0)
+}
+
 fn block(sys: &Path, dev: u64) -> Option<Block> {
     let key = format!("{}:{}", libc::major(dev), libc::minor(dev));
     let path = fs::canonicalize(sys.join(key)).ok()?;
@@ -98,6 +131,7 @@ fn block(sys: &Path, dev: u64) -> Option<Block> {
     let connection = connection(usb);
     Some(Block {
         dev,
+        diskseq: diskseq(&path),
         path,
         usb: identity,
         connection,
@@ -137,12 +171,9 @@ impl Mount {
         let disk = block(sys, self.dev)?;
         Some(Port {
             root: self.root.clone(),
-            usb: disk.usb,
-            connection: disk.connection,
-            identity: disk.path.to_string_lossy().into_owned(),
             arrival: self.id,
-            dev: Some(self.dev),
             readonly: self.readonly,
+            ..disk.port()
         })
     }
 }
@@ -164,6 +195,21 @@ mod tests {
     use super::*;
     use crate::engine::{Demo, Engine};
     use std::os::unix::{fs::symlink, fs::MetadataExt};
+    #[test]
+    fn disk_sequence_identifies_the_whole_disk_across_mounts() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let disk = tmp.path();
+        let partition = disk.join("sdb1");
+        fs::create_dir(&partition)?;
+        fs::write(partition.join("partition"), "1\n")?;
+        assert_eq!(diskseq(&disk.join("missing")), None);
+        for (value, expected) in [("0", None), ("bad", None), ("42\n", Some(42))] {
+            fs::write(disk.join("diskseq"), value)?;
+            assert_eq!(diskseq(disk), expected);
+            assert_eq!(diskseq(&partition), expected);
+        }
+        Ok(())
+    }
     #[test]
     fn mount_identity_and_volume_device_guard() -> Result<()> {
         let tmp = tempfile::tempdir()?;

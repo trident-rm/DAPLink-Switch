@@ -57,6 +57,14 @@ impl Device {
             .matches(&self.mode, &self.address, &self.rate)
     }
 
+    pub fn match_profiles(&mut self, profiles: &[Profile]) {
+        self.profile_matches = profiles
+            .iter()
+            .filter(|p| self.matches(p))
+            .map(Profile::key)
+            .collect();
+    }
+
     pub fn undo_label(&self) -> Option<String> {
         let target = self.undo.target()?;
         Some(format!(
@@ -233,45 +241,41 @@ impl Engine<'_> {
     pub fn inspect(&self, ports: &[Port]) -> State {
         let mut state = self.local_state();
         for p in ports {
-            let mut d = Device {
-                usb: p.usb.clone(),
-                drive: p
-                    .root
-                    .display()
-                    .to_string()
-                    .trim_end_matches('\\')
-                    .to_string(),
-                port: p.clone(),
-                ..Default::default()
-            };
-            let inspect = (|| -> Result<()> {
-                p.verify_marker()?;
-                let cfg = config::parse(&p.bytes()?)?;
-                d.mode.clone_from(&cfg.mode);
-                d.address.clone_from(&cfg.address);
-                d.rate.clone_from(&cfg.rate);
-                d.profile_matches = state
-                    .profiles
-                    .iter()
-                    .filter(|p| d.matches(p))
-                    .map(Profile::key)
-                    .collect();
-                let dir = self.backups(&p.usb)?;
-                ensure!(
-                    ports.iter().filter(|x| x.usb == p.usb).count() == 1,
-                    "相同 USB 身份对应多个设备或挂载盘，已停止操作。"
-                );
-                ensure!(!p.readonly, "配置盘为只读。");
-                d.undo = files::previous(&dir, p.connection.as_deref(), &cfg).unwrap_or_default();
-                d.ready = true;
-                Ok(())
-            })();
-            if let Err(e) = inspect {
-                d.issue = format!("{e:#}");
-            }
+            let unique = ports.iter().filter(|x| x.usb == p.usb).count() == 1;
+            let mut d = self.describe(p, p.config(), unique);
+            d.match_profiles(&state.profiles);
             state.devices.push(d);
         }
         state
+    }
+
+    pub fn describe(&self, p: &Port, config: Result<config::Config>, unique: bool) -> Device {
+        let mut d = Device {
+            usb: p.usb.clone(),
+            drive: p
+                .root
+                .display()
+                .to_string()
+                .trim_end_matches('\\')
+                .to_string(),
+            port: p.clone(),
+            ..Default::default()
+        };
+        let inspect = config.and_then(|cfg| {
+            d.mode.clone_from(&cfg.mode);
+            d.address.clone_from(&cfg.address);
+            d.rate.clone_from(&cfg.rate);
+            let dir = self.backups(&p.usb)?;
+            ensure!(unique, "相同 USB 身份对应多个设备或挂载盘，已停止操作。");
+            ensure!(!p.readonly, "配置盘为只读。");
+            d.undo = files::previous(&dir, p.connection.as_deref(), &cfg).unwrap_or_default();
+            d.ready = true;
+            Ok(())
+        });
+        if let Err(e) = inspect {
+            d.issue = format!("{e:#}");
+        }
+        d
     }
 
     fn confirm(&self, p: &Port, filter: &Filter) -> Result<()> {
@@ -298,6 +302,17 @@ impl Engine<'_> {
         } else {
             Some(crate::windows::lock()?)
         };
+        self.switch_locked(filter, d, action, &files::session_lock(&self.home)?)
+    }
+
+    // The Linux TUI holds the same lock over mount, I/O and unmount.
+    pub fn switch_locked(
+        &self,
+        filter: &Filter,
+        d: &Device,
+        action: Action,
+        _lock: &fs::File,
+    ) -> Result<Outcome> {
         let p = &d.port;
         ensure!(
             d.ready && p.usb == d.usb && !p.readonly,
@@ -305,7 +320,6 @@ impl Engine<'_> {
             d.issue
         );
         let dir = self.backups(&p.usb)?;
-        let _lock = files::session_lock(&self.home)?;
         self.confirm(p, filter)?;
         let old = p.bytes()?;
         let cfg = config::parse(&old)?;

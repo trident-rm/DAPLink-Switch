@@ -10,6 +10,8 @@ pub struct Port {
     pub root: PathBuf,
     pub usb: crate::usb::Usb,
     pub connection: Option<String>,
+    #[cfg(target_os = "linux")]
+    pub diskseq: Option<u64>,
     pub identity: String,
     pub arrival: u64,
     pub dev: Option<u64>,
@@ -30,6 +32,10 @@ impl Port {
     }
     pub fn bytes(&self) -> Result<Vec<u8>> {
         read(&self.path(), self.dev, 4096)
+    }
+    pub fn config(&self) -> Result<Config> {
+        self.verify_marker()?;
+        crate::config::parse(&self.bytes()?)
     }
 }
 
