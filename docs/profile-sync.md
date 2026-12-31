@@ -6,7 +6,7 @@
 
 ## 维护和订阅
 
-默认订阅 [trident-rm/DAPLink-Switch#1](https://github.com/trident-rm/DAPLink-Switch/issues/1)。个人可在 `config.toml` 中覆盖仓库和编号。下面的仓库和编号仅用于演示覆盖方式。
+默认订阅 [trident-rm/DAPLink-Switch#1](https://github.com/trident-rm/DAPLink-Switch/issues/1)。个人可在 `config.toml` 中覆盖仓库和编号。下面的仓库和编号仅为示例。
 
 ```toml
 [sync]
@@ -58,7 +58,7 @@ rate = "2M"
 - 首次执行 `dap config` 时，为缺失的主配置和本地清单创建带注释的模板。共享缓存只在首次成功同步或导入时生成。未同步时显示「尚未同步」。
 - 正式运行移除 `trident`、`central`、`tele` 等内置项。未同步时仍可使用本地清单。空列表是正常状态，提示按 `S`、运行 `dap sync` 或编辑 `profiles/local.toml`。仍可查询设备和执行可用的撤销。
 - 升级时先识别旧版 `config.toml` 中的 `[[profiles]]`，再创建模板。先备份原文件，将手写项按原顺序迁入 `profiles/local.toml`，成功后再更新主配置。目标已存在时保留两份原文件并提示手动处理。迁移不得覆盖已有配置或改动设备备份。
-- `--demo` 和 `--demo-multi` 在独立临时目录使用模拟 profile，保持离线，不读取或迁移真实配置。
+- 自动化测试在独立临时目录使用测试用的 profile，保持离线，不读取或迁移真实配置。
 
 ## 同步与回滚
 
@@ -174,4 +174,4 @@ TUI 用方向键明确选择一行后，按 Enter 才应用。刷新或同步改
 | 换源失败后重试成功 | 失败时旧清单可用，成功后无法回滚到上一来源 |
 | 同名、完全重复、固定速率与 `keep` 同时命中 | TUI 和 JSON 各保留全部匹配项。CLI 有歧义时不写入，TUI 可逐行选择 |
 | 预览后同步改变选中记录 | 旧预览失效，按 Enter 不会应用同名替代项 |
-| 演示、启动、定时刷新、按 `R`、查询及切换 | 无网络请求。演示不接触真实配置和 USB |
+| 启动、定时刷新、按 `R`、查询及切换 | 无网络请求 |

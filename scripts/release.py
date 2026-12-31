@@ -49,6 +49,8 @@ def third_party_notices() -> str:
 
 def package(tag: str, commit: str, artifacts: Path, output: Path) -> None:
     template = Path("scripts/portable.md.in").read_text(encoding="utf-8")
+    with Path("scripts/portable.toml").open("rb") as source:
+        instructions = tomllib.load(source)
     common = {
         "VERSION.txt": f"{tag}\n{commit}\n",
         "docs/reference.md": Path("docs/reference.md").read_bytes(),
@@ -58,11 +60,15 @@ def package(tag: str, commit: str, artifacts: Path, output: Path) -> None:
     timestamp = time.localtime()[:6]
     checksums = []
     for platform in PLATFORMS:
-        windows = platform == "windows-x64"
+        system = platform.split("-", 1)[0]
+        windows = system == "windows"
         binary = "dap.exe" if windows else "dap"
         files = common.copy()
         files["README.md"] = template.format(
-            tag=tag, platform=platform, command=r".\dap.exe" if windows else "./dap"
+            tag=tag,
+            platform=platform,
+            command=r".\dap.exe" if windows else "./dap",
+            **instructions[system],
         )
         path = artifacts / platform / binary
         files[binary] = path.read_bytes()

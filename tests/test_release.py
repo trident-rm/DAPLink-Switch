@@ -58,8 +58,24 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(
                     zip_file.read(prefix + "VERSION.txt"), b"v1.2.3\nabc123\n"
                 )
-                self.assertIn(b"v1.2.3", zip_file.read(prefix + "README.md"))
-                self.assertTrue(zip_file.read(prefix + "docs/reference.md"))
+                readme = zip_file.read(prefix + "README.md").decode()
+                reference = zip_file.read(prefix + "docs/reference.md").decode()
+                self.assertIn("v1.2.3", readme)
+                self.assertIn("按 S", readme)
+                self.assertIn("## 交互界面", reference)
+                self.assertNotIn("--demo", readme + reference)
+                instructions = {
+                    "windows": ["双击 `dap.exe`", r".\dap.exe tui"],
+                    "linux": ["WSL 2", "sudo", "卸载失败", "--no-auto-mount"],
+                    "macos": ["访达", "弹出配置盘"],
+                }
+                for system, phrases in instructions.items():
+                    for phrase in phrases:
+                        self.assertEqual(
+                            phrase in readme,
+                            platform.startswith(system),
+                            (platform, phrase),
+                        )
                 self.assertIn(
                     b"crates.io",
                     zip_file.read(prefix + "docs/THIRD-PARTY-NOTICES.txt"),
