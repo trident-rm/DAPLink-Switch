@@ -251,7 +251,7 @@ fn replug_steps_reflect_who_will_unmount_each_probe() -> anyhow::Result<()> {
     let mut screen = two_hosts()?;
     screen.demo = false;
     for (i, mount, expected) in [
-        (0, MountStatus::UnmountOnExit, "按 Q 退出，等待自动卸载成功"),
+        (0, MountStatus::Unmounted, "配置盘已卸载，可直接重新插拔"),
         (1, MountStatus::Existing, "请先用原工具卸载配置盘"),
     ] {
         screen.view.state.devices[i].mount = mount;
@@ -264,6 +264,33 @@ fn replug_steps_reflect_who_will_unmount_each_probe() -> anyhow::Result<()> {
             assert!(lines.iter().all(|l| l.text.width() <= width));
         }
     }
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn failed_unmount_does_not_hide_the_write_or_suggest_unplugging() -> anyhow::Result<()> {
+    let mut screen = two_hosts()?;
+    screen.demo = false;
+    screen.view.navigate(KeyCode::Tab);
+    let device = &mut screen.view.state.devices[0];
+    device.mount = crate::engine::MountStatus::UnmountFailed;
+    device.ready = false;
+    device.issue = "卸载失败，请勿拔线。按 R 重试。".into();
+    let port = device.port.clone();
+    screen.view.finish_write(port, true);
+    screen.notice = Some(Ok("已写入并校验".into()));
+    for width in [38, 76] {
+        let lines = layout(&screen, "Linux USB", width, 13);
+        for text in ["已写入并校验", "卸载失败，请勿拔线", "按 R 重试卸载"] {
+            assert!(lines.iter().any(|l| l.text.contains(text)), "{text}");
+        }
+        assert!(!lines.iter().any(|l| l.text.contains("重新插拔")));
+    }
+    screen.reading = true;
+    let lines = layout(&screen, "Linux USB", 38, 13);
+    assert!(lines.iter().any(|l| l.text.contains("请勿拔线")));
+    assert!(!lines.iter().any(|l| l.text.contains("按 R 重试卸载")));
     Ok(())
 }
 

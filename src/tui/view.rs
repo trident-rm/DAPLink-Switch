@@ -10,6 +10,23 @@ use anyhow::{ensure, Context, Result};
 use crossterm::event::KeyCode;
 use std::collections::{HashMap, HashSet};
 
+// Only presentation state can follow a verified connection across mounts.
+// The worker still checks the exact displayed port before any change.
+fn same_connection(device: &Device, previous: &Port) -> bool {
+    let port = &device.port;
+    #[cfg(target_os = "linux")]
+    if device.mount != crate::engine::MountStatus::Manual
+        && (port.connection.is_some() || port.diskseq.is_some())
+    {
+        return port.usb == previous.usb
+            && port.connection == previous.connection
+            && port.diskseq == previous.diskseq
+            && port.identity == previous.identity
+            && port.dev == previous.dev;
+    }
+    port == previous
+}
+
 #[derive(Default)]
 pub(super) struct View {
     pub state: State,
@@ -25,25 +42,24 @@ impl View {
     }
 
     pub fn update(&mut self, state: State) {
-        let same_connection = |usb: &Usb| {
+        let retained = |usb: &Usb| {
             let old = self.state.device(Some(usb))?;
             let new = state.device(Some(usb))?;
-            (old.port == new.port).then_some((old, new))
+            same_connection(new, &old.port).then_some((old, new))
         };
         self.previews.retain(|usb, profile| {
-            same_connection(usb).is_some_and(|(old, new)| {
+            retained(usb).is_some_and(|(old, new)| {
                 old.ready == new.ready
                     && old.mode == new.mode
                     && old.address == new.address
                     && old.rate == new.rate
             }) && state.profiles.contains(profile)
         });
-        self.pending_replug
-            .retain(|usb| same_connection(usb).is_some());
+        self.pending_replug.retain(|usb| retained(usb).is_some());
         if self
             .selected
             .as_ref()
-            .is_some_and(|usb| same_connection(usb).is_none())
+            .is_some_and(|usb| retained(usb).is_none())
         {
             self.selected = None;
         }
@@ -61,7 +77,7 @@ impl View {
         if self
             .state
             .device(Some(&port.usb))
-            .is_some_and(|d| d.port == port)
+            .is_some_and(|d| same_connection(d, &port))
         {
             self.previews.remove(&port.usb);
             if replug {

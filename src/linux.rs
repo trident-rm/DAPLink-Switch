@@ -55,6 +55,10 @@ struct Block {
 }
 
 impl Block {
+    fn identified(&self) -> bool {
+        self.connection.is_some() || self.diskseq.is_some()
+    }
+
     // An unmounted snapshot carries the connection identity only. It cannot
     // be used for I/O until a fresh mount has been checked.
     fn port(&self) -> Port {
@@ -97,8 +101,7 @@ fn connection(usb: &Path) -> Option<String> {
 }
 
 // Partitions share their parent disk's sequence number. Keep the original
-// path and device number as well to distinguish partitions. This in-memory
-// check does not change the USB identity used for backup and undo.
+// path and device number as well to distinguish partitions.
 fn diskseq(path: &Path) -> Option<u64> {
     let disk = if path.join("partition").is_file() {
         path.parent()?

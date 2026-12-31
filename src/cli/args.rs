@@ -21,7 +21,7 @@ pub struct Cli {
     /// 终端颜色
     #[arg(long, global = true, value_enum, default_value_t)]
     pub color: ColorChoice,
-    /// 本次 TUI 不自动挂载、清理残留或在退出时卸载配置盘
+    /// 本次 TUI 只使用已有挂载，关闭按需挂卸和残留清理
     #[cfg(target_os = "linux")]
     #[arg(long)]
     no_auto_mount: bool,
@@ -66,7 +66,7 @@ pub(super) struct SyncArgs {
 
 #[derive(Args, Default)]
 pub(super) struct Interactive {
-    /// 关闭启动和接入时的自动挂载、残留清理及退出时的自动卸载
+    /// 关闭自动挂卸和残留清理。默认按需挂载配置盘，读写后立即卸载
     #[cfg(target_os = "linux")]
     #[arg(long)]
     pub no_auto_mount: bool,

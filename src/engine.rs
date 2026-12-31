@@ -18,7 +18,8 @@ pub enum MountStatus {
     #[default]
     Manual,
     Existing,
-    UnmountOnExit,
+    Unmounted,
+    UnmountFailed,
 }
 
 #[derive(Serialize, Default, Debug, Clone, PartialEq)]
@@ -142,6 +143,9 @@ pub enum Action {
 pub trait Host {
     fn scan(&self) -> Result<Vec<Port>>;
     fn label(&self) -> &'static str;
+    fn backup_connection(&self, port: &Port) -> Option<String> {
+        port.connection.clone()
+    }
     fn mount_hint(&self, _ports: &[Port]) -> String {
         String::new()
     }
@@ -238,7 +242,7 @@ impl Engine<'_> {
         Ok(state)
     }
 
-    pub fn inspect(&self, ports: &[Port]) -> State {
+    fn inspect(&self, ports: &[Port]) -> State {
         let mut state = self.local_state();
         for p in ports {
             let unique = ports.iter().filter(|x| x.usb == p.usb).count() == 1;
@@ -268,7 +272,8 @@ impl Engine<'_> {
             let dir = self.backups(&p.usb)?;
             ensure!(unique, "相同 USB 身份对应多个设备或挂载盘，已停止操作。");
             ensure!(!p.readonly, "配置盘为只读。");
-            d.undo = files::previous(&dir, p.connection.as_deref(), &cfg).unwrap_or_default();
+            let connection = self.host.backup_connection(p);
+            d.undo = files::previous(&dir, connection.as_deref(), &cfg).unwrap_or_default();
             d.ready = true;
             Ok(())
         });
@@ -327,7 +332,8 @@ impl Engine<'_> {
             cfg.mode == d.mode && cfg.address == d.address && cfg.rate == d.rate,
             "模式、地址或速率已变化，请刷新后再试。"
         );
-        let connection = p.connection.as_deref();
+        let connection = self.host.backup_connection(p);
+        let connection = connection.as_deref();
         let target = match &action {
             Action::Undo => {
                 let target = d.undo.target().context("本次连接没有匹配的撤销记录。")?;

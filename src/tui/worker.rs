@@ -23,6 +23,8 @@ pub(super) enum Request {
 pub(super) enum Message {
     Update(Box<Update>),
     #[cfg(target_os = "linux")]
+    Refreshing,
+    #[cfg(target_os = "linux")]
     Authorize(SyncSender<Result<()>>),
 }
 
@@ -95,6 +97,8 @@ pub(super) fn run(
     loop {
         let mut synced = None;
         #[cfg(target_os = "linux")]
+        let poll = matches!(request, Request::Poll | Request::Refresh);
+        #[cfg(target_os = "linux")]
         let retry = matches!(request, Request::Refresh);
         let result = match request {
             Request::Poll | Request::Refresh => None,
@@ -112,12 +116,14 @@ pub(super) fn run(
                 None
             }
             Request::Change(pair) => {
-                let writer = &engine;
                 #[cfg(target_os = "linux")]
-                let managed = mounts.as_deref().map(|session| session.engine());
-                #[cfg(target_os = "linux")]
-                let writer = managed.as_ref().unwrap_or(writer);
-                Some(change(writer, filter, *pair))
+                let result = match mounts.as_deref_mut() {
+                    Some(session) => session.change(*pair, || authorize(&updates)),
+                    None => change(&engine, filter, *pair),
+                };
+                #[cfg(not(target_os = "linux"))]
+                let result = change(&engine, filter, *pair);
+                Some(result)
             }
         };
         if result.is_none()
@@ -134,9 +140,17 @@ pub(super) fn run(
         let refresh = || scan(&engine, filter);
         #[cfg(target_os = "linux")]
         let state = match mounts.as_deref_mut() {
-            Some(session) => session
-                .refresh(retry, || authorize(&updates))
-                .unwrap_or_else(|e| scan_error(&engine, e)),
+            Some(session) => {
+                let state = if poll {
+                    if retry && updates.send(Message::Refreshing).is_err() {
+                        break;
+                    }
+                    session.refresh(retry, || authorize(&updates))
+                } else {
+                    session.state()
+                };
+                state.unwrap_or_else(|e| scan_error(&engine, e))
+            }
             None => refresh(),
         };
         #[cfg(not(target_os = "linux"))]

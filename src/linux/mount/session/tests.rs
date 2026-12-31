@@ -1,8 +1,25 @@
 use super::*;
-use crate::linux::mount::tests::{key, serial, Fixture, SN, UID};
+use crate::{
+    linux::mount::tests::{key, serial, Fixture, SN, UID},
+    profiles::{self, Store},
+};
 use std::{cell::Cell, fs};
 
 impl Fixture {
+    fn connected() -> Result<Self> {
+        let f = Self::new()?;
+        f.sequence(1)?;
+        files::save(&Store::new(f.tmp.path()).shared, profiles::DEMO.as_bytes())?;
+        Ok(f)
+    }
+
+    fn sequence(&self, n: u64) -> Result<()> {
+        Ok(fs::write(
+            self.sys.join(key(self.dev)).join("diskseq"),
+            n.to_string(),
+        )?)
+    }
+
     fn session<'a>(&'a self, filter: &'a Filter) -> Session<'a> {
         static OPEN: AtomicBool = AtomicBool::new(false);
         Session {
@@ -10,6 +27,59 @@ impl Fixture {
             uid: UID,
             ..Session::new(self.tmp.path(), filter, &OPEN)
         }
+    }
+
+    // Keep the backing files across mounts, but assign a fresh mount ID.
+    fn command(&self, op: Action, root: &Path) -> Result<()> {
+        assert!(files::session_lock(self.tmp.path()).is_err());
+        assert_eq!(root, self.managed());
+        match op {
+            Action::Mount => {
+                assert!(self.volumes().table()?.is_empty());
+                if !root.exists() {
+                    self.mounted(root)?;
+                }
+                let id = self.tmp.path().join("counter");
+                let next = fs::read_to_string(&id)
+                    .unwrap_or_default()
+                    .parse::<u64>()
+                    .unwrap_or(51)
+                    + 1;
+                fs::write(id, next.to_string())?;
+                fs::write(
+                    &self.table,
+                    format!(
+                        "{next} 2 {} / {} rw - vfat /dev/sda rw\n",
+                        key(self.dev),
+                        root.display()
+                    ),
+                )?;
+            }
+            Action::Unmount => {
+                assert_eq!(self.volumes().table()?.len(), 1);
+                fs::write(&self.table, "")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn cycle(&self) -> impl FnMut(&Volumes, Action, Option<&Block>, &Path) -> Result<()> + '_ {
+        let mut expected = [Action::Mount, Action::Unmount].into_iter();
+        move |_, op, disk, root| {
+            assert_eq!(Some(op), expected.next());
+            assert_eq!(disk.unwrap().dev, self.dev);
+            self.command(op, root)
+        }
+    }
+
+    fn detached(&self, count: u64) -> Result<()> {
+        assert!(self.volumes().table()?.is_empty());
+        assert_eq!(fs::read_dir(self.volumes().records)?.count(), 0);
+        assert_eq!(
+            fs::read_to_string(self.tmp.path().join("counter"))?,
+            (51 + count).to_string()
+        );
+        Ok(())
     }
 }
 
@@ -22,86 +92,165 @@ fn no_command(_: &Volumes, _: Action, _: Option<&Block>, _: &Path) -> Result<()>
 }
 
 #[test]
-fn hotplug_mounts_once_and_unmounts_only_on_exit() -> Result<()> {
-    let f = Fixture::new()?;
+fn hotplug_reads_once_idle_rematches_local_profiles_and_r_rereads() -> Result<()> {
+    let f = Fixture::connected()?;
     let all = Filter::default();
     let mut session = f.session(&all);
     fs::remove_file(f.sys.join(key(f.dev)))?;
     let empty = session.refresh_with(false, no_prompt, no_command)?;
     assert!(empty.devices.is_empty() && empty.warning.contains("usbipd"));
-
     f.add("1-1", "sda", f.dev, SN)?;
-    let state = session.refresh_with(false, no_prompt, |_, op, disk, root| {
-        assert_eq!(op, Action::Mount);
-        assert_eq!(disk.unwrap().dev, f.dev);
-        f.mounted(root)
-    })?;
-    assert_eq!(state.devices.len(), 1);
+    let state = session.refresh_with(false, no_prompt, f.cycle())?;
     let device = &state.devices[0];
     assert!(device.ready && state.warning.is_empty());
-    assert_eq!(device.mount, MountStatus::UnmountOnExit);
-    let store = crate::profiles::Store::new(f.tmp.path());
-    files::save(&store.shared, crate::profiles::DEMO.as_bytes())?;
-    let state = session.refresh_with(false, no_prompt, no_command)?;
-    let applied = session.engine().switch(
-        &all,
-        device,
-        crate::engine::Action::Set(state.profiles[1].clone()),
+    assert_eq!(device.mount, MountStatus::Unmounted);
+    assert!(device.drive.is_empty() && device.port.root.as_os_str().is_empty());
+    assert_eq!(device.profile_matches.len(), 1);
+    f.detached(1)?;
+
+    let path = f.managed().join("CONF.TXT");
+    fs::write(
+        &path,
+        fs::read_to_string(&path)?.replace("1af12ab4", "375f0497"),
     )?;
-    assert!(applied.changed && applied.replug);
-    for retry in [false, true] {
-        let refreshed = session.refresh_with(retry, no_prompt, no_command)?;
-        assert_eq!(refreshed.devices[0].address, "375f0497");
-        assert_eq!(refreshed.devices[0].mount, MountStatus::UnmountOnExit);
+    let store = Store::new(f.tmp.path());
+    fs::write(
+        &store.shared,
+        profiles::DEMO.replace("1af12ab4", "12345678"),
+    )?;
+    for _ in 0..3 {
+        let idle = session.refresh_with(false, no_prompt, no_command)?;
+        assert_eq!(idle.devices[0].address, "1af12ab4");
+        assert!(idle.devices[0].profile_matches.is_empty());
     }
-    let mut reports = Vec::new();
-    session.close_with(
-        no_prompt,
-        |_, op, disk, root| {
-            assert_eq!(op, Action::Unmount);
-            assert_eq!(disk.unwrap().dev, f.dev);
-            assert_eq!(root, f.managed());
-            fs::write(&f.table, "")?;
-            Ok(())
-        },
-        |text| reports.push(text.to_owned()),
-    )?;
-    assert_eq!(reports, ["Bus 1-1 配置盘已卸载。"]);
-    assert_eq!(fs::read_dir(f.volumes().records)?.count(), 0);
+    let updated = session.refresh_with(true, no_prompt, f.cycle())?;
+    assert_eq!(updated.devices[0].address, "375f0497");
+    assert_eq!(updated.devices[0].port, device.port);
+    f.detached(2)?;
+    session.close_with(no_prompt, no_command, |_| panic!("already unmounted"))
+}
+
+#[test]
+fn writes_noops_and_failed_changes_each_use_one_mount_and_refresh_before_release() -> Result<()> {
+    let f = Fixture::connected()?;
+    let all = Filter::default();
+    let mut session = f.session(&all);
+    let state = session.refresh_with(false, no_prompt, f.cycle())?;
+    let device = state.devices[0].clone();
+    let set = |i: usize| (device.clone(), Change::Set(state.profiles[i].clone()));
+    let (_, noop) = session.change_with(set(0), no_prompt, f.cycle())?;
+    assert!(!noop.changed);
+    f.detached(2)?;
+    let (port, outcome) = session.change_with(set(1), no_prompt, f.cycle())?;
+    assert!(outcome.changed && outcome.replug);
+    assert_eq!(port, device.port);
+    let refreshed = session.refresh_with(false, no_prompt, no_command)?;
+    assert_eq!(refreshed.devices[0].address, "375f0497");
+    assert_eq!(refreshed.devices[0].port, port);
+    f.detached(3)?;
+    let err = session
+        .change_with(set(2), no_prompt, f.cycle())
+        .unwrap_err();
+    assert!(err.to_string().contains("已变化"));
+    f.detached(4)?;
+    let latest = session.state()?.devices.remove(0);
+    assert_eq!(latest.address, "375f0497");
+    // Synthetic sysfs exposes only diskseq. Undo must work across mounts
+    // of this disk, and expire even on an otherwise identical replacement.
+    assert_eq!(latest.undo.address.as_deref(), Some("1af12ab4"));
+    let (_, restored) = session.change_with((latest, Change::Undo), no_prompt, f.cycle())?;
+    assert!(restored.changed);
+    let original = session.state()?.devices.remove(0);
+    assert_eq!(original.address, "1af12ab4");
+    assert_eq!(original.undo.address.as_deref(), Some("375f0497"));
+    f.detached(5)?;
+    f.sequence(2)?;
+    let replacement = session.refresh_with(false, no_prompt, f.cycle())?;
+    assert!(replacement.devices[0].undo.address.is_none());
+    f.detached(6)?;
     Ok(())
 }
 
 #[test]
-fn quitting_during_mount_finishes_that_disk_and_skips_the_next() -> Result<()> {
+fn same_port_and_serial_replacement_discards_snapshot_and_rejects_queued_write() -> Result<()> {
+    let f = Fixture::connected()?;
+    let all = Filter::default();
+    let mut session = f.session(&all);
+    let first = session.refresh_with(false, no_prompt, f.cycle())?;
+    let old = first.devices[0].clone();
+    f.sequence(2)?;
+    let path = f.managed().join("CONF.TXT");
+    fs::write(
+        &path,
+        fs::read_to_string(&path)?.replace("1af12ab4", "12345678"),
+    )?;
+    let second = session.refresh_with(false, no_prompt, f.cycle())?;
+    assert_ne!(old.port, second.devices[0].port);
+    assert_eq!(second.devices[0].address, "12345678");
+    let stale = (old, Change::Set(first.profiles[1].clone()));
+    assert!(session.change_with(stale, no_prompt, no_command).is_err());
+    assert!(!f.tmp.path().join("backups").exists());
+    fs::remove_file(f.sys.join(key(f.dev)))?;
+    assert!(session
+        .refresh_with(false, no_prompt, no_command)?
+        .devices
+        .is_empty());
+    f.add("1-1", "sda", f.dev, SN)?;
+    assert_eq!(
+        session
+            .refresh_with(false, no_prompt, f.cycle())?
+            .devices
+            .len(),
+        1
+    );
+    f.detached(3)
+}
+
+#[test]
+fn no_connection_identity_only_allows_writes_to_the_same_existing_mount() -> Result<()> {
     let f = Fixture::new()?;
+    let all = Filter::default();
+    let mut session = f.session(&all);
+    let first = session.refresh_with(false, no_prompt, f.cycle())?;
+    let d = &first.devices[0];
+    assert!(!d.ready && d.issue.contains("跨挂载"));
+    assert_eq!(d.address, "1af12ab4");
+    let mut forged = d.clone();
+    forged.ready = true;
+    assert!(session
+        .change_with((forged, Change::Undo), no_prompt, no_command)
+        .is_err());
+    let lock = files::session_lock(f.tmp.path())?;
+    f.command(Action::Mount, &f.managed())?;
+    drop(lock);
+    assert!(!session.refresh_with(false, no_prompt, no_command)?.devices[0].ready);
+    let updated = session.refresh_with(true, no_prompt, no_command)?;
+    assert!(updated.devices[0].ready);
+    assert_eq!(updated.devices[0].mount, MountStatus::Existing);
+    session.close_with(no_prompt, no_command, |_| panic!())
+}
+
+#[test]
+fn quitting_during_mount_finishes_and_releases_that_disk_and_skips_the_next() -> Result<()> {
+    let f = Fixture::connected()?;
     f.add("1-2", "sdb", f.dev + 1, SN)?;
     let all = Filter::default();
     let closing = AtomicBool::new(false);
     let mut session = f.session(&all);
     session.closing = &closing;
     session.refresh_with(false, no_prompt, |_, op, _, root| {
-        assert_eq!(op, Action::Mount);
-        assert_eq!(root, f.managed());
         closing.store(true, Ordering::Relaxed);
-        f.mounted(root)
+        f.command(op, root)
     })?;
-    session.close_with(
-        no_prompt,
-        |_, op, _, root| {
-            assert_eq!(op, Action::Unmount);
-            assert_eq!(root, f.managed());
-            Ok(fs::write(&f.table, "")?)
-        },
-        |_| {},
-    )?;
-    assert!(f.volumes().table()?.is_empty());
-    Ok(())
+    f.detached(1)?;
+    session.close_with(no_prompt, no_command, |_| panic!())
 }
 
 #[test]
-fn existing_external_legacy_and_registered_mounts_are_never_adopted() -> Result<()> {
+fn existing_external_legacy_and_registered_mounts_are_never_adopted_or_polled_for_config(
+) -> Result<()> {
     for kind in ["desktop", "legacy", "registered"] {
-        let f = Fixture::new()?;
+        let f = Fixture::connected()?;
         let all = Filter::default();
         let mut session = f.session(&all);
         let root = if kind == "desktop" {
@@ -117,7 +266,18 @@ fn existing_external_legacy_and_registered_mounts_are_never_adopted() -> Result<
         let state = session.refresh_with(false, no_prompt, no_command)?;
         assert_eq!(state.devices[0].mount, MountStatus::Existing);
         assert!(state.devices[0].ready);
+        let change = (
+            state.devices[0].clone(),
+            Change::Set(state.profiles[1].clone()),
+        );
+        assert!(
+            session
+                .change_with(change, no_prompt, no_command)?
+                .1
+                .changed
+        );
         fs::write(root.join("CONF.TXT"), "invalid")?;
+        assert!(session.refresh_with(false, no_prompt, no_command)?.devices[0].ready);
         let updated = session.refresh_with(true, no_prompt, no_command)?;
         assert!(!updated.devices[0].ready);
         session.close_with(no_prompt, no_command, |_| panic!("nothing to unmount"))?;
@@ -127,28 +287,51 @@ fn existing_external_legacy_and_registered_mounts_are_never_adopted() -> Result<
 }
 
 #[test]
-fn each_unique_probe_is_attempted_and_a_failed_one_waits_for_r() -> Result<()> {
-    let f = Fixture::new()?;
+fn failed_probe_waits_for_r_and_does_not_block_other_operations() -> Result<()> {
+    let f = Fixture::connected()?;
     f.add("1-2", "sdb", f.dev + 1, SN)?;
     let all = Filter::default();
     let mut session = f.session(&all);
     let mut attempts = vec![];
-    let mut mount = |_: &Volumes, op, disk: Option<&Block>, root: &Path| {
-        assert_eq!(op, Action::Mount);
+    let mut run = |_: &Volumes, op, disk: Option<&Block>, root: &Path| {
         let bus = &disk.unwrap().usb.bus_id;
-        attempts.push(bus.clone());
+        attempts.push((bus.clone(), op));
         if bus == "1-2" {
+            assert!(f.volumes().table()?.is_empty());
             bail!("busy");
         }
-        f.mounted(root)
+        f.command(op, root)
     };
-    let first = session.refresh_with(false, no_prompt, &mut mount)?;
+    let first = session.refresh_with(false, no_prompt, &mut run)?;
     assert_eq!(first.devices.len(), 1);
     assert!(first.warning.contains("1-2") && first.warning.contains("按 R 重试"));
     let waiting = session.refresh_with(false, no_prompt, no_command)?;
     assert_eq!(waiting.warning, first.warning);
-    session.refresh_with(true, no_prompt, &mut mount)?;
-    assert_eq!(attempts, ["1-1", "1-2", "1-2"]);
+    session.change_with(
+        (
+            first.devices[0].clone(),
+            Change::Set(first.profiles[1].clone()),
+        ),
+        no_prompt,
+        &mut run,
+    )?;
+    session.refresh_with(true, no_prompt, &mut run)?;
+    let a = ("1-1".to_owned(), Action::Mount);
+    let b = ("1-1".to_owned(), Action::Unmount);
+    let c = ("1-2".to_owned(), Action::Mount);
+    assert_eq!(
+        attempts,
+        [
+            a.clone(),
+            b.clone(),
+            c.clone(),
+            a.clone(),
+            b.clone(),
+            a,
+            b,
+            c
+        ]
+    );
     fs::remove_file(f.sys.join(key(f.dev + 1)))?;
     assert!(session
         .refresh_with(false, no_prompt, no_command)?
@@ -159,16 +342,18 @@ fn each_unique_probe_is_attempted_and_a_failed_one_waits_for_r() -> Result<()> {
 
 #[test]
 fn unique_selection_counts_unmounted_disks_before_mount_and_before_write() -> Result<()> {
-    let f = Fixture::new()?;
+    let f = Fixture::connected()?;
     let filter = serial(SN);
     let mut session = f.session(&filter);
-    let state = session.refresh_with(false, no_prompt, |_, _, _, root| f.mounted(root))?;
+    let state = session.refresh_with(false, no_prompt, f.cycle())?;
     f.add("1-2", "sdb", f.dev + 1, SN)?;
     assert!(session.refresh_with(true, no_prompt, no_command).is_err());
-    let action = crate::engine::Action::Undo;
     let err = session
-        .engine()
-        .switch(&filter, &state.devices[0], action)
+        .change_with(
+            (state.devices[0].clone(), Change::Undo),
+            no_prompt,
+            no_command,
+        )
         .unwrap_err();
     assert!(err.to_string().contains("筛选条件匹配 2"));
     let by_bus = Filter {
@@ -178,7 +363,7 @@ fn unique_selection_counts_unmounted_disks_before_mount_and_before_write() -> Re
     let mut pinned = f.session(&by_bus);
     assert_eq!(
         pinned
-            .refresh_with(false, no_prompt, no_command)?
+            .refresh_with(false, no_prompt, f.cycle())?
             .devices
             .len(),
         1
@@ -187,7 +372,7 @@ fn unique_selection_counts_unmounted_disks_before_mount_and_before_write() -> Re
     f.add("1-2", "sdb/sdb2", f.dev + 3, SN)?;
     let state = f
         .session(&Filter::default())
-        .refresh_with(false, no_prompt, no_command)?;
+        .refresh_with(false, no_prompt, f.cycle())?;
     assert_eq!(state.devices.len(), 1);
     assert!(state.warning.contains("多个分区"));
     Ok(())
@@ -233,74 +418,147 @@ fn canceled_authorization_is_not_repeated_and_r_rechecks_the_device() -> Result<
 }
 
 #[test]
-fn authentication_retries_mount_and_exit_only_after_revalidation() -> Result<()> {
-    let f = Fixture::new()?;
+fn authentication_rechecks_identity_and_never_replays_a_write() -> Result<()> {
+    let f = Fixture::connected()?;
     let all = Filter::default();
     let mut session = f.session(&all);
     let allowed = Cell::new(false);
     let prompt = || {
+        let _lock = files::session_lock(f.tmp.path())?;
         assert!(!allowed.replace(true));
         Ok(())
     };
-    let mut run = |_: &Volumes, op, _: Option<&Block>, root: &Path| {
+    let state = session.refresh_with(false, prompt, |_, op, _, root| {
         if !allowed.get() {
             return Err(PasswordRequired.into());
         }
-        match op {
-            Action::Mount => f.mounted(root),
-            Action::Unmount => Ok(fs::write(&f.table, "")?),
-        }
-    };
-    let state = session.refresh_with(false, prompt, &mut run)?;
+        f.command(op, root)
+    })?;
     assert!(allowed.replace(false));
-    assert_eq!(state.devices[0].mount, MountStatus::UnmountOnExit);
-    session.close_with(prompt, &mut run, |_| {})?;
-    assert!(allowed.get());
-    assert!(f.volumes().table()?.is_empty());
-    Ok(())
+    f.detached(1)?;
+    let mut commands = vec![];
+    let (_, out) = session.change_with(
+        (
+            state.devices[0].clone(),
+            Change::Set(state.profiles[1].clone()),
+        ),
+        prompt,
+        |_, op, _, root| {
+            commands.push(op);
+            if op == Action::Unmount && !allowed.get() {
+                return Err(PasswordRequired.into());
+            }
+            f.command(op, root)
+        },
+    )?;
+    assert!(out.changed && allowed.get());
+    assert_eq!(commands, [Action::Mount, Action::Unmount, Action::Unmount]);
+    f.detached(2)?;
+
+    let latest = session.state()?.devices.remove(0);
+    let err = session
+        .change_with(
+            (latest, Change::Set(state.profiles[2].clone())),
+            || f.sequence(2),
+            |_, _, _, _| Err(PasswordRequired.into()),
+        )
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("待挂载设备已变化"));
+    assert!(session.state()?.devices.is_empty());
+    let new = session.refresh_with(false, no_prompt, f.cycle())?;
+    assert_eq!(new.devices[0].address, "375f0497");
+    f.detached(3)
 }
 
 #[test]
-fn cleans_registered_blocker_on_reconnect_then_own_residue_on_exit() -> Result<()> {
-    let f = Fixture::new()?;
+fn busy_after_write_locks_the_probe_and_r_only_retries_unmount() -> Result<()> {
+    let f = Fixture::connected()?;
+    let all = Filter::default();
+    let mut session = f.session(&all);
+    let state = session.refresh_with(false, no_prompt, f.cycle())?;
+    let change = || {
+        (
+            state.devices[0].clone(),
+            Change::Set(state.profiles[1].clone()),
+        )
+    };
+    let (port, out) = session.change_with(change(), no_prompt, |_, op, _, root| match op {
+        Action::Mount => f.command(op, root),
+        Action::Unmount => bail!("busy"),
+    })?;
+    assert!(out.changed && out.replug);
+    let waiting = session.refresh_with(false, no_prompt, no_command)?;
+    let d = &waiting.devices[0];
+    assert_eq!(d.port, port);
+    assert_eq!(d.address, "375f0497");
+    assert!(!d.ready && d.issue.contains("请勿拔线") && d.issue.contains("busy"));
+    assert_eq!(d.mount, MountStatus::UnmountFailed);
+    assert!(session
+        .change_with(change(), no_prompt, no_command)
+        .is_err());
+    let released = session.refresh_with(true, no_prompt, |_, op, _, root| {
+        assert_eq!(op, Action::Unmount);
+        f.command(op, root)
+    })?;
+    let d = &released.devices[0];
+    assert!(d.ready && released.warning.is_empty());
+    assert_eq!(d.mount, MountStatus::Unmounted);
+    assert_eq!(d.port, port);
+    assert_eq!(d.address, "375f0497");
+    f.detached(2)?;
+    session.close_with(no_prompt, no_command, |_| panic!())
+}
+
+#[test]
+fn cleans_registered_blocker_on_reconnect_and_offline_residue_on_exit() -> Result<()> {
+    let f = Fixture::connected()?;
     f.stale(true)?;
     let all = Filter::default();
     let mut session = f.session(&all);
     let mut actions = vec![];
     let mut run = |_: &Volumes, op, disk: Option<&Block>, root: &Path| {
         actions.push(op);
-        assert_eq!(root, f.managed());
-        match op {
-            Action::Unmount => {
-                assert!(disk.is_none());
-                fs::write(&f.table, "")?;
-            }
-            Action::Mount => f.mounted(root)?,
+        if op == Action::Unmount && disk.is_some() {
+            bail!("busy");
         }
-        Ok(())
+        f.command(op, root)
     };
     let state = session.refresh_with(false, no_prompt, &mut run)?;
-    assert!(state.devices[0].ready);
+    assert_eq!(state.devices[0].mount, MountStatus::UnmountFailed);
     fs::remove_file(f.sys.join(key(f.dev)))?;
-    session.refresh_with(false, no_prompt, no_command)?;
-    session.close_with(no_prompt, &mut run, |_| {})?;
-    assert_eq!(actions, [Action::Unmount, Action::Mount, Action::Unmount]);
-    assert!(f.volumes().table()?.is_empty());
-    Ok(())
+    let state = session.refresh_with(false, no_prompt, no_command)?;
+    assert!(state.devices.is_empty() && state.warning.contains("请勿拔线"));
+    let mut reports = vec![];
+    session.close_with(no_prompt, &mut run, |msg| reports.push(msg.to_string()))?;
+    assert_eq!(reports, ["Bus 1-1 配置盘已卸载。"]);
+    assert_eq!(
+        actions,
+        [
+            Action::Unmount,
+            Action::Mount,
+            Action::Unmount,
+            Action::Unmount
+        ]
+    );
+    f.detached(1)
 }
 
 #[test]
 fn another_sessions_new_registration_never_authorizes_our_cleanup() -> Result<()> {
-    let f = Fixture::new()?;
+    let f = Fixture::connected()?;
     let all = Filter::default();
     let mut session = f.session(&all);
-    session.refresh_with(false, no_prompt, |_, _, _, root| f.mounted(root))?;
+    session.refresh_with(false, no_prompt, |_, op, _, root| match op {
+        Action::Mount => f.command(op, root),
+        Action::Unmount => bail!("busy"),
+    })?;
     let original = fs::read_to_string(&f.table)?;
     fs::write(&f.table, original.replace("52 2 ", "93 2 "))?;
     let v = f.volumes();
     v.register(UID, &f.select(&all)?, &v.table()?[0])?;
-    let state = session.refresh_with(false, no_prompt, no_command)?;
-    assert_eq!(state.devices[0].mount, MountStatus::Existing);
+    let state = session.refresh_with(true, no_prompt, no_command)?;
+    assert_eq!(state.devices[0].mount, MountStatus::UnmountFailed);
+    assert!(state.devices[0].issue.contains("已被替换"));
     let err = session
         .close_with(no_prompt, no_command, |_| panic!())
         .unwrap_err();
@@ -311,11 +569,19 @@ fn another_sessions_new_registration_never_authorizes_our_cleanup() -> Result<()
 
 #[test]
 fn a_busy_mount_does_not_prevent_cleanup_of_other_disks() -> Result<()> {
-    let f = Fixture::new()?;
+    let f = Fixture::connected()?;
     let all = Filter::default();
     let mut session = f.session(&all);
-    session.refresh_with(false, no_prompt, |_, _, _, root| f.mounted(root))?;
-    // Add another previously mounted device, now offline.
+    let state = session.refresh_with(
+        false,
+        || bail!("cancel"),
+        |_, op, _, root| match op {
+            Action::Mount => f.command(op, root),
+            Action::Unmount => Err(PasswordRequired.into()),
+        },
+    )?;
+    assert!(state.devices[0].issue.contains("cancel"));
+    // An offline mount left by another probe in this TUI.
     let v = f.volumes();
     let mut old = f.select(&all)?;
     old.usb.bus_id = "1-2".into();
@@ -331,7 +597,12 @@ fn a_busy_mount_does_not_prevent_cleanup_of_other_disks() -> Result<()> {
     )?;
     let mount = v.table()?.remove(1);
     v.register(UID, &old, &mount)?;
-    session.owned.push(Owned { disk: old, mount });
+    session.pending.push(Owned {
+        disk: old,
+        mount,
+        rollback: false,
+        error: "busy".into(),
+    });
     let mut reports = Vec::new();
     let result = session.close_with(
         no_prompt,
@@ -350,5 +621,40 @@ fn a_busy_mount_does_not_prevent_cleanup_of_other_disks() -> Result<()> {
     assert_eq!(reports, ["Bus 1-2 配置盘已卸载。"]);
     assert_eq!(v.table()?.len(), 1);
     assert_eq!(fs::read_dir(v.records)?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn failed_verification_rollback_only_retries_on_the_original_live_disk() -> Result<()> {
+    for replacement in [false, true] {
+        let f = Fixture::connected()?;
+        let all = Filter::default();
+        let mut session = f.session(&all);
+        let initial = session.refresh_with(false, no_prompt, |_, op, _, root| match op {
+            Action::Mount => {
+                f.command(op, root)?;
+                Ok(fs::write(root.join("CONF.TXT"), "invalid")?)
+            }
+            Action::Unmount => bail!("busy"),
+        })?;
+        assert!(initial.warning.contains("请勿拔线"));
+        assert!(initial.devices.is_empty() && !f.volumes().records.exists());
+        if replacement {
+            f.sequence(2)?;
+            let err = session
+                .close_with(no_prompt, no_command, |_| panic!())
+                .unwrap_err();
+            assert!(err.to_string().contains("设备已变化"));
+        } else {
+            let state = session.refresh_with(true, no_prompt, |_, op, _, root| {
+                assert_eq!(op, Action::Unmount);
+                f.command(op, root)
+            })?;
+            assert!(state.devices.is_empty());
+            assert!(!state.warning.contains("请勿拔线"));
+            assert!(f.volumes().table()?.is_empty());
+            session.close_with(no_prompt, no_command, |_| panic!())?;
+        }
+    }
     Ok(())
 }

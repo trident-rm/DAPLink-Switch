@@ -2,7 +2,7 @@ mod bars;
 mod import;
 mod line;
 
-use super::{Screen, View};
+use super::Screen;
 use crate::{engine::Device, profiles::Profile};
 use crossterm::{
     cursor::MoveTo,
@@ -198,7 +198,12 @@ fn first(total: usize, cursor: Option<usize>, visible: usize) -> usize {
         .min(total.saturating_sub(visible))
 }
 
-fn device_detail(view: &View, demo: bool, cols: &Columns) -> String {
+fn device_detail(screen: &Screen, cols: &Columns) -> String {
+    let view = &screen.view;
+    let demo = screen.demo;
+    if screen.reading {
+        return "正在操作配置盘，请勿拔线…".into();
+    }
     match view.device() {
         Some(d) => {
             let u = &d.usb;
@@ -207,16 +212,22 @@ fn device_detail(view: &View, demo: bool, cols: &Columns) -> String {
             } else {
                 String::new()
             };
-            text.push_str(&format!("{}:{}    SN {}", u.vid, u.pid, u.serial));
+            #[cfg(target_os = "linux")]
             if !demo {
-                #[cfg(target_os = "linux")]
+                if screen.writing && d.mount != crate::engine::MountStatus::Manual {
+                    return "正在操作配置盘，请勿拔线…".into();
+                }
                 match d.mount {
-                    crate::engine::MountStatus::UnmountOnExit => {
-                        text.push_str("    退出时自动卸载")
+                    crate::engine::MountStatus::Unmounted => text.push_str("已卸载 · 上次读取    "),
+                    crate::engine::MountStatus::UnmountFailed => {
+                        text.push_str("卸载失败，请勿拔线    ")
                     }
-                    crate::engine::MountStatus::Existing => text.push_str("    由原工具卸载"),
+                    crate::engine::MountStatus::Existing => text.push_str("由原工具卸载    "),
                     crate::engine::MountStatus::Manual => {}
                 }
+            }
+            text.push_str(&format!("{}:{}    SN {}", u.vid, u.pid, u.serial));
+            if !demo && !d.drive.is_empty() {
                 text.push_str(&format!("    {}", d.drive));
             }
             text
@@ -238,7 +249,7 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     let cols = Columns::new(width);
     let keys = bars::shortcuts(screen, width);
     let reminder = selected
-        .filter(|_| !screen.writing && v.needs_replug())
+        .filter(|_| !screen.writing && !screen.reading && v.needs_replug())
         .map(|d| bars::replug(d, width));
 
     // Keep both lists and the diagnostic visible. At 40×13 the reminder
@@ -309,7 +320,7 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
         }
     }
     space(&mut lines, 8);
-    let usb = device_detail(v, screen.demo, &cols);
+    let usb = device_detail(screen, &cols);
     lines.push(Line::new(&format!("  {}", clip(&usb, width - 2)), DIM));
     if let Some(reminder) = reminder {
         lines.extend(reminder);

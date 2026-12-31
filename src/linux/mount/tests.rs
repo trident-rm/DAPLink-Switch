@@ -180,7 +180,7 @@ fn only_a_fresh_mount_of_the_expected_connection_returns_its_identity() -> Resul
         })
         .is_err());
     let (_, mounted) = v.apply(MOUNT, &all, UID, Some(&disk), |_, _, root| f.mounted(root))?;
-    assert_eq!(mounted.as_ref(), v.table()?.first());
+    assert_eq!(mounted.as_ref().map(|a| &a.mount), v.table()?.first());
     let (_, reused) = v.apply(MOUNT, &all, UID, Some(&disk), |_, _, _| panic!("reuse"))?;
     assert!(reused.is_none());
     Ok(())

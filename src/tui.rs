@@ -70,13 +70,18 @@ struct Screen {
     paste: Option<paste::Page>,
     notice: Option<Result<String>>,
     writing: bool,
+    reading: bool,
     syncing: bool,
     demo: bool,
 }
 
 impl Screen {
     fn receive(&mut self, update: Update) -> bool {
-        if update.result.is_none() && update.synced.is_none() && update.state == self.view.state {
+        if !std::mem::take(&mut self.reading)
+            && update.result.is_none()
+            && update.synced.is_none()
+            && update.state == self.view.state
+        {
             return false;
         }
         self.view.update(update.state);
@@ -118,7 +123,9 @@ impl Screen {
                 {
                     return Ok(true);
                 }
-                self.key(key.code, requests)?;
+                if !self.reading {
+                    self.key(key.code, requests)?;
+                }
             }
         }
         Ok(false)
@@ -192,6 +199,11 @@ fn interact(
     loop {
         match updates.try_recv() {
             Ok(Message::Update(update)) => dirty |= screen.receive(*update),
+            #[cfg(target_os = "linux")]
+            Ok(Message::Refreshing) => {
+                screen.reading = true;
+                dirty = true;
+            }
             #[cfg(target_os = "linux")]
             Ok(Message::Authorize(reply)) => {
                 // Never route a paste into a password prompt.

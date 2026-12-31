@@ -44,21 +44,23 @@ pub(super) fn banner(screen: &Screen, label: &str, width: usize) -> Line {
 
 pub(super) fn replug(device: &Device, width: usize) -> [Line; 3] {
     let title = format!("【重要】烧录器主机 Bus {}", device.usb.bus_id);
-    let (action, effect) = if cfg!(windows) {
-        (
-            "请手动重新插拔烧录器主机",
-            "重新上电后配置才会生效，请核对目标板！",
-        )
-    } else {
-        #[cfg(target_os = "linux")]
-        let eject = match device.mount {
-            crate::engine::MountStatus::UnmountOnExit => "按 Q 退出，等待自动卸载成功",
-            crate::engine::MountStatus::Existing => "请先用原工具卸载配置盘",
-            crate::engine::MountStatus::Manual => "请先卸载配置盘",
-        };
-        #[cfg(not(target_os = "linux"))]
-        let eject = "请先弹出配置盘";
-        (eject, "手动重新插拔后，配置才会生效！")
+    #[cfg(windows)]
+    let (action, effect) = (
+        "请手动重新插拔烧录器主机",
+        "重新上电后配置才会生效，请核对目标板！",
+    );
+    #[cfg(unix)]
+    let replug = "手动重新插拔后，配置才会生效！";
+    #[cfg(target_os = "macos")]
+    let (action, effect) = ("请先弹出配置盘", replug);
+    #[cfg(target_os = "linux")]
+    let (action, effect) = match device.mount {
+        crate::engine::MountStatus::Unmounted => {
+            ("配置盘已卸载，可直接重新插拔", "重新上电后配置才会生效！")
+        }
+        crate::engine::MountStatus::UnmountFailed => ("卸载失败，请勿拔线", "按 R 重试卸载"),
+        crate::engine::MountStatus::Existing => ("请先用原工具卸载配置盘", replug),
+        crate::engine::MountStatus::Manual => ("请先卸载配置盘", replug),
     };
     [title.as_str(), action, effect].map(|text| {
         let text = clip(text, width);
@@ -72,7 +74,7 @@ pub(super) fn replug(device: &Device, width: usize) -> [Line; 3] {
 // cursor on a matching profile is just a starting point for navigation.
 pub(super) fn next_key(screen: &Screen) -> &'static str {
     let v = &screen.view;
-    if screen.writing {
+    if screen.writing || screen.reading {
         return "";
     }
     if v.state.profiles.is_empty() && !screen.syncing {
@@ -133,7 +135,7 @@ pub(super) fn shortcuts(screen: &Screen, width: usize) -> Vec<Line> {
             let mut x = (space - gap * (group.len() - 1)) / 2;
             let mut line = Line::new("", BAR);
             for &(key, label, enabled) in group {
-                let disabled = screen.writing || !enabled;
+                let disabled = screen.writing || (screen.reading && key != "Q") || !enabled;
                 let style = if disabled {
                     Paint(Muted, Navy)
                 } else if hot == key {
@@ -183,6 +185,9 @@ fn change(d: &Device, p: &Profile) -> String {
 
 fn status(screen: &Screen, compact: bool) -> (&'static str, Ink, String) {
     let v = &screen.view;
+    if screen.reading {
+        return ("刷新", Amber, "正在逐台检测配置盘，请勿拔线…".into());
+    }
     if screen.writing {
         return ("写入", Amber, "正在核对设备及配置，请勿拔出探针…".into());
     }

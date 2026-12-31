@@ -90,6 +90,24 @@ struct Target {
     current: Option<Mount>,
 }
 
+// Reuse the initial verification for a read-only TUI refresh.
+struct Attached {
+    mount: Mount,
+    port: Port,
+    config: config::Config,
+}
+
+// A failed verification cannot create a receipt. Keep the exact live
+// identity in memory so the TUI can retry the original rollback.
+#[derive(Debug)]
+struct RollbackFailed(Mount);
+
+impl std::fmt::Display for RollbackFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "卸载失败，请勿拔线。请核对 {}。", self.0.root.display())
+    }
+}
+
 struct Volumes<'a> {
     sys: &'a Path,
     table: &'a Path,
@@ -225,12 +243,11 @@ impl Volumes<'_> {
         Ok(p)
     }
 
-    fn verify(&self, disk: &Block, volume: &Mount) -> Result<()> {
+    fn verify(&self, disk: &Block, volume: &Mount) -> Result<(Port, config::Config)> {
         let p = self.port(disk, volume)?;
-        p.verify_marker()?;
-        config::parse(&p.bytes()?)?;
+        let config = p.config()?;
         ensure!(!p.readonly, "配置盘为只读。");
-        Ok(())
+        Ok((p, config))
     }
 
     fn change(
@@ -253,7 +270,7 @@ impl Volumes<'_> {
         uid: u32,
         expected: Option<&Block>,
         mut run: impl FnMut(Action, Option<&Block>, &Path) -> Result<()>,
-    ) -> Result<(Outcome, Option<Mount>)> {
+    ) -> Result<(Outcome, Option<Attached>)> {
         let select = || self.target(request, filter, uid);
         let target = select()?;
         if let Some(expected) = expected {
@@ -369,31 +386,36 @@ impl Volumes<'_> {
         root: &Path,
         uid: u32,
         run: &mut impl FnMut(Action, Option<&Block>, &Path) -> Result<()>,
-    ) -> Result<Mount> {
+    ) -> Result<Attached> {
         run(Action::Mount, Some(disk), root)?;
         let mounted = Self::lookup(&self.table()?, Some(disk.dev), root)
             .with_context(|| format!("挂载后无法确认 {}，请手动核对。", root.display()))?
             .filter(|m| m.root == root && m.dev == disk.dev)
             .cloned()
             .context("未在专用挂载点找到目标盘，请手动核对。")?;
-        let result = self.verify(disk, &mounted).and_then(|_| {
+        let result = self.verify(disk, &mounted).and_then(|verified| {
             ensure!(
                 Self::lookup(&self.table()?, Some(disk.dev), root)? == Some(&mounted),
                 "校验后挂载记录已变化。"
             );
             self.register(uid, disk, &mounted)
-                .context("无法保存本机挂载登记。")
+                .context("无法保存本机挂载登记。")?;
+            Ok(verified)
         });
-        if let Err(err) = result {
-            match self.detach(Some(disk), root, &mounted, run) {
+        match result {
+            Ok((port, config)) => Ok(Attached {
+                mount: mounted,
+                port,
+                config,
+            }),
+            Err(err) => match self.detach(Some(disk), root, &mounted, run) {
                 Ok(()) => bail!("挂载校验或登记失败，已卸载。{err:#}"),
-                Err(e) => bail!(
-                    "挂载校验或登记失败。{err:#} 未能卸载 {}，请手动核对。{e:#}",
-                    root.display()
+                Err(e) => Err(
+                    anyhow::anyhow!("挂载校验或登记失败。{err:#} 卸载时出错。{e:#}")
+                        .context(RollbackFailed(mounted)),
                 ),
-            }
+            },
         }
-        Ok(mounted)
     }
 
     fn detach(

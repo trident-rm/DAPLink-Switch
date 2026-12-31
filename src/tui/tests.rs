@@ -285,7 +285,9 @@ fn worker_refreshes_without_input_then_processes_explicit_writes() -> Result<()>
             match updates.recv_timeout(Duration::from_secs(3))? {
                 Message::Update(update) => Ok(*update),
                 #[cfg(target_os = "linux")]
-                Message::Authorize(_) => panic!("demo must never request authorization"),
+                Message::Authorize(_) | Message::Refreshing => {
+                    panic!("demo must never manage mounts")
+                }
             }
         };
         let wait = |screen: &mut Screen, ready: fn(&Screen) -> bool| -> Result<()> {
@@ -524,5 +526,42 @@ fn quitting_with_a_pending_password_request_releases_the_worker() -> Result<()> 
         answer.recv_timeout(Duration::from_millis(100)),
         Err(mpsc::RecvTimeoutError::Disconnected)
     ));
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn managed_preview_and_reminder_survive_remount_but_never_a_new_connection() -> Result<()> {
+    use crate::engine::MountStatus;
+    let dir = tempfile::tempdir()?;
+    let demo = Demo::create(dir.path())?;
+    let engine = Engine {
+        home: dir.path().join("state"),
+        host: &demo,
+    };
+    let state = |mount: MountStatus, seq| -> Result<crate::engine::State> {
+        let mut state = engine.state()?;
+        let device = &mut state.devices[0];
+        device.mount = mount;
+        device.port.connection = None;
+        device.port.diskseq = Some(seq);
+        if mount == MountStatus::Unmounted {
+            device.port.root.clear();
+        } else {
+            device.port.arrival = 71;
+        }
+        Ok(state)
+    };
+    let mut view = View::default();
+    view.update(state(MountStatus::Unmounted, 10)?);
+    let port = view.device().unwrap().port.clone();
+    view.finish_write(port, true);
+    view.navigate(KeyCode::Down);
+    for mount in [MountStatus::Existing, MountStatus::Unmounted] {
+        view.update(state(mount, 10)?);
+        assert!(view.needs_replug() && view.preview().is_some());
+    }
+    view.update(state(MountStatus::Unmounted, 11)?);
+    assert!(!view.needs_replug() && view.preview().is_none());
     Ok(())
 }
