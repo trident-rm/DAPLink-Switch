@@ -17,7 +17,9 @@ cd DAPLink-Switch
 
 ## 构建与审查
 
-推送到 `main` 或向 `main` 提交 PR 时，[ci.yml](.github/workflows/ci.yml) 在 Linux、Windows 和 macOS 上使用稳定版 Rust 运行 Clippy、测试和离线演示。三个平台共用 TUI 状态和后台刷新测试。Linux 和 macOS 还会在伪终端中运行发行程序，验证按键、预览、逐台写入与撤销，以及退出时恢复终端。Linux 另行检查格式、最低支持版本 Rust 1.85 和发布脚本。
+推送到 `main` 或向 `main` 提交 PR 时，[ci.yml](.github/workflows/ci.yml) 在 Linux、Windows 和 macOS 上使用稳定版 Rust 运行 Clippy、单元测试和离线切换测试。三个平台共用 TUI 状态和后台刷新测试。Linux 和 macOS 还会在伪终端中运行发行程序，验证按键、预览、逐台写入与撤销，以及退出时恢复终端。Linux 另行检查格式、最低支持版本 Rust 1.85 和发布脚本。
+
+`--demo` 和 `--demo-multi` 仅供维护者调试和 CI 验收发行程序。它们在临时目录中运行，不接触真实 USB 或用户配置，界面明确标记为离线演示。请勿在用户文档、命令帮助或发行说明中介绍这两个参数。
 
 ```sh
 cargo fmt --all --check
@@ -74,26 +76,26 @@ Linux 挂载测试使用临时的 sysfs、挂载表、本机登记和模拟命�
 
 ### 在本地准备并推送标签
 
-以 `3.2.0` 为例，实际操作时替换为要发布的新版本。
+以 `3.3.0` 为例，实际操作时替换为要发布的新版本。
 
-1. 将 `Cargo.toml` 中的 `[package].version` 改为 `3.2.0`，运行 `cargo check` 同步 `Cargo.lock`。检查锁文件差异，避免带入无关的依赖升级。
-2. 将 [README](README.md) 的 Cargo 安装示例同步到 `--tag v3.2.0`，按需更新升级说明。ZIP 下载链接始终指向最新正式版。完成[本地检查](#构建与审查)并核对改动。
+1. 将 `Cargo.toml` 中的 `[package].version` 改为 `3.3.0`，运行 `cargo check` 同步 `Cargo.lock`。检查锁文件差异，避免带入无关的依赖升级。
+2. 将 [README](README.md) 的 Cargo 安装示例同步到 `--tag v3.3.0`，按需更新升级说明。ZIP 下载链接始终指向最新正式版。完成[本地检查](#构建与审查)并核对改动。
 3. 用下列命令预检标签、提交版本变更并对该提交打标签。确认 `git status --short` 输出为空后再推送。
 
 ```sh
-uv run --no-project scripts/release.py check v3.2.0
+uv run --no-project scripts/release.py check v3.3.0
 git add Cargo.toml Cargo.lock README.md TEAM.md
-git commit -m "release: prepare v3.2.0"
+git commit -m "release: prepare v3.3.0"
 git status --short
-git tag v3.2.0 HEAD
-git push origin refs/tags/v3.2.0
+git tag v3.3.0 HEAD
+git push origin refs/tags/v3.3.0
 ```
 
 ### 自动检查与发布
 
 1. [release.yml](.github/workflows/release.yml) 监听 `v*` 标签推送。[发布脚本](scripts/release.py) 检查标签为 `vX.Y.Z`，去掉 `v` 后必须与该提交的 `Cargo.toml` 版本完全一致。格式错误、预发布后缀、构建元数据和版本不符都会使检查失败。
 2. 对标签提交复用完整 CI。Windows 任务上传通过离线测试的 `dap.exe`。Linux 在两个架构上分别构建并测试静态程序。macOS 合并两个架构的程序，完成临时签名并校验。
-3. 打包时检查各平台程序齐全且非空。每个 ZIP 都包含使用说明、平台参考、第三方声明和记录标签及提交号的 `VERSION.txt`。
+3. 打包时检查各平台程序齐全且非空。每个 ZIP 都包含使用说明、平台参考、第三方声明和记录标签及提交号的 `VERSION.txt`。包内 README 由 [通用模板](scripts/portable.md.in) 和 [各平台的启动及插拔说明](scripts/portable.toml) 生成，与仓库首页分开维护。
 4. 仅 `publish` 任务获得 `contents: write`。它复核 SHA-256 和远端标签指向，确认没有同名 Release 或草稿后，用仓库自带的 `GITHUB_TOKEN` 创建正式版并自动生成发布说明。
 
 | 发布附件 | 内容 |

@@ -4,133 +4,86 @@
 </h1>
 
 <p align="center">
-  用 Rust 编写的 Horco CMSIS-DAP V208 烧录器主机配置切换工具<br>
-  <code>Windows</code>　<code>WSL 2</code>　<code>Linux</code>　<code>macOS</code>
+  在终端里为 Horco CMSIS-DAP V208 烧录器主机切换无线地址和速率<br>
+  <a href="https://github.com/trident-rm/DAPLink-Switch/releases/latest">下载正式版</a> ·
+  <a href="#第一次切换">第一次切换</a> ·
+  <a href="docs/reference.md">命令与平台参考</a>
 </p>
 
-## 安装
+## 下载并打开
 
-> [!NOTE]
-> 本文介绍当前源码。Linux 和 WSL 2 的 TUI 自动挂卸功能可按[方法三](#方法三)安装，v3.2.0 发布包仍需手动挂卸。安装后用 `dap tui --help` 查看是否支持 `--no-auto-mount`。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
+选择运行程序的系统，下载 ZIP，按 [SHA256SUMS.txt](https://github.com/trident-rm/DAPLink-Switch/releases/latest/download/SHA256SUMS.txt) 核对后完整解压。无需安装 Rust。
 
-**从 v3.2.0 起**，用 `dap set` 或 TUI 应用 profile 时，即使地址和速率已匹配，也会将 `usb` 或 `slave` 切换为 `master`。要恢复原模式，请在重新插拔前运行 `dap undo` 或在 TUI 按 **U**。
+| 系统 | 下载 | 如何打开终端界面（TUI） |
+| --- | --- | --- |
+| Windows x64 | [Windows x64](https://github.com/trident-rm/DAPLink-Switch/releases/latest/download/daplink-switch-windows-x64.zip) | 双击 `dap.exe` |
+| Linux / WSL 2 | [x64](https://github.com/trident-rm/DAPLink-Switch/releases/latest/download/daplink-switch-linux-x64.zip) · [ARM64](https://github.com/trident-rm/DAPLink-Switch/releases/latest/download/daplink-switch-linux-arm64.zip) | 在解压目录运行 `./dap tui`。WSL 2 先从 Windows [转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备) |
+| macOS | [Apple 芯片与 Intel 通用版](https://github.com/trident-rm/DAPLink-Switch/releases/latest/download/daplink-switch-macos-universal.zip) | 在解压目录运行 `./dap tui` |
 
-**从 v3.0.x 升级**时，请先运行 `dap sync` 获取团队配置。使用 JSON 的脚本需将 `BuiltIn` 改为读取 `Source`，将 `ProfileId` 改为读取 `ProfileMatches` 数组。详见[脚本迁移说明](docs/profile-sync.md#脚本与-json)。
+Linux 和 WSL 2 可用 `uname -m` 查看架构。`x86_64` 选 x64，`aarch64` 选 ARM64。Windows 程序未签名，macOS 程序未经 Apple 公证。
 
-### 方法一
+## 第一次切换
 
-从 [Release](https://github.com/trident-rm/DAPLink-Switch/releases/latest) 下载对应平台的 ZIP，按同页的 `SHA256SUMS.txt` 核对文件后完整解压。Windows 可双击 `dap.exe` 进入终端界面，或在 PowerShell 中运行 `.\dap.exe tui`。Linux、WSL 2 和 macOS 在解压目录运行 `./dap tui`。
+1. **按 S 获取团队配置。** 首次使用时列表为空。同步后，每条配置（profile）对应一个无线地址和速率。没有连接设备也能同步和浏览，下次离线可用上次的清单。
+2. **接入烧录器主机。** 只有一台时自动选中。多台时按 **Tab** 换台，对照上方的 `›`、Bus ID 和序列号，确认要修改哪一台。Linux 和 WSL 2 如需授权，请按系统 `sudo` 提示操作。
+3. **按 ↑ / ↓ 预览。** 对照「当前」和「目标」两行，核对模式、地址和速率。即使地址和速率相同，应用配置也会将 `usb` 或 `slave` 切换为 `master`。`keep` 只保留原速率。
+4. **停止调试、烧录和串口通信，再按 Enter 写入。** 只会修改选中的主机。等到显示「已写入并校验」，再按下表操作。选错了可在拔线前按 **U** 撤销本次连接中的最近一次写入。
 
-### 方法二
+### 什么时候可以拔线
 
-也可以用 Cargo 安装指定版本。
+**必须手动重新插拔烧录器主机，配置才会生效。** 先看界面中对应 Bus 的黄色提醒。重新上电后，请核对实际连接的目标板。
 
-```sh
-cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.2.0 --locked --config net.git-fetch-with-cli=true
-```
+| 系统或界面提示 | 写入或撤销成功后的操作 |
+| --- | --- |
+| Windows | 直接重新插拔 |
+| Linux / WSL 2 显示「配置盘已卸载」 | 直接重新插拔，无需退出 TUI。WSL 2 重新接入后需再次转发 USB |
+| Linux / WSL 2 显示「由原工具卸载」 | 用原来挂载配置盘的工具卸载，成功后再拔线 |
+| Linux / WSL 2 显示「卸载失败」 | **请勿拔线**。解除占用后按 **R** 重试卸载，不会重复写入 |
+| macOS | 先在访达中弹出配置盘，再重新插拔 |
 
-### 方法三
+### 看懂预览
 
-从当前源码安装。克隆本仓库到本地后签出到需要的版本，在仓库根目录运行 `cargo install --path . --locked`。
+下图使用示例数据。当前选中 **Bus 1-2**，按 Enter 将把模式从 `usb` 改为 `master`、速率从 `500K` 改为 `2M`，地址保持 `1af12ab4`。Bus 1-1 不受影响。
 
-### 卸载
+![Linux 终端界面的双机预览，当前行与目标行上下对齐](docs/tui.png)
 
-通过 Cargo 安装的版本可运行 `cargo uninstall daplink-switch` 卸载。便携版直接删除解压目录即可。两种方式都会保留[本地配置和备份](docs/reference.md#本地数据)。
+[查看写入成功后的插拔提醒](docs/replug.png) · [全部按键与多台设备操作](docs/reference.md#交互界面)
 
-## 首次获取团队配置
+## 常见问题
 
-运行 `dap sync` 或在 TUI 按 **S**，即可从 [DAPLink 共享配置 #1](https://github.com/trident-rm/DAPLink-Switch/issues/1) 获取清单。无需登录 GitHub 或连接探针。正常使用时没有内置项，升级后原有的手写项会[自动迁移](docs/reference.md#本地数据)，团队清单需要首次同步。
+**同步失败怎么办？** 按 **P** 打开导入页。若同步失败后已显示导入页，直接打开页面给出的 [Issue 链接](https://github.com/trident-rm/DAPLink-Switch/issues/1)，复制完整 TOML 代码块并粘贴回终端。未自动导入时按 **F2**，成功后按 **Enter** 返回。[手动导入](docs/reference.md#手动导入)会替换共享清单，个人配置请放在[本地清单](docs/reference.md#自定义-profile)。
 
-```sh
-dap sync --dry-run
-dap sync
-dap list
-```
+**为什么不能直接按 Enter？** 界面初始高亮的是匹配项。请先用方向键明确选择一条配置，确认出现「目标」行。重新插拔后，旧预览和撤销记录会失效。
 
-**连不上 GitHub 或遇到限流时**，TUI 会显示订阅的 Issue 链接。打开链接，点击「共享 Profile」下方 TOML 代码块右上角的复制按钮，回到引导页粘贴即可。未自动导入时按 **F2**。也可在 TUI 主界面按 **P** 直接进入引导页。
+**为什么 Linux 能显示设备，配置盘却没挂载？** 从 v3.3.0 起，Linux 和 WSL 2 的 TUI 默认在接入时读一次，读完立即卸载。空闲时显示上次读取的值，按 **R** 可逐台重读。写入和撤销只挂载目标盘，用完即卸。需要自己管理挂载时，运行 `./dap tui --no-auto-mount`。[查看挂载与排障说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)
 
-命令行可用 `dap sync --stdin < profiles.toml` [离线导入](docs/reference.md#手动导入)。同步和导入都会替换整份共享清单，不写入探针。断网时仍可使用上次保存的清单。用 `dap sync --rollback` 恢复上一版，`dap config` 查看订阅源、更新方式、时间和各文件用途。
+**如何退出？** 在主界面按 **Q**、**Esc** 或 **Ctrl+C**。切换下一台只需按 **Tab**。
 
-## 试用终端界面
+## 命令行与安装选项
 
-在终端运行 `dap` 或 `dap tui`。**没有连接 Horco 时也可以浏览本地 profile。** 界面约每 2 秒检测设备和本地清单，按 **R** 可立即重读设备配置。接入设备后无需重启程序。
+便携版在解压目录运行。以下命令中的 `dap`，在 PowerShell 中换成 `.\dap.exe`，在 Linux、WSL 2 或 macOS 中换成 `./dap`。
 
-运行 `dap tui --demo-multi` 试一遍切换和撤销。按两次 **Tab** 选中第二台模拟烧录器主机（Bus 1-2），再按 **↓** 预览 Trident。对照「当前」和「目标」两行，模式将从 `usb` 变为 `master`，速率从 `500K` 变为 `2M`，地址保持 `1af12ab4`。此时还没有写入。
+| 命令 | 用途 |
+| --- | --- |
+| `dap tui` | 打开终端界面，交互终端中也可直接运行 `dap` |
+| `dap config` | 查看个人配置、共享缓存和备份的路径 |
+| `dap sync` | 更新共享清单。[预览、离线导入和回滚](docs/reference.md#共享同步) |
+| `dap status` | 列出设备和配置，别名为 `dap list` |
+| `dap set <ID>` / `dap undo` | [写入或撤销](docs/reference.md#写入与撤销)，多台时需[唯一指定设备](docs/reference.md#设备识别与筛选) |
+| `dap status --json` | [供脚本或 Agent 读取](docs/reference.md#脚本与-agent) |
 
-![80×24 终端中的双机演示。选中 Bus 1-2，预览应用 Trident 时的模式和速率变化。](docs/tui.png)
+Linux 和 WSL 2 的独立命令不会自动挂卸。未挂载时仍能查看本地清单，读取设备配置、写入和撤销前需[先挂载配置盘](docs/reference.md#手动挂卸和非交互命令)。
 
-按 **Enter** 应用，再按 **U** 恢复 `usb` 和 `500K`。演示只修改临时副本，不访问真实 USB 设备。更多按键见[交互界面](docs/reference.md#交互界面)。
+### 用 Cargo 安装
 
-## Linux 和 WSL 2
-
-WSL 2 只需安装 Linux 版。先在 Windows 用 `usbipd` [转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)，再在 WSL 中操作。普通 Linux 直接接入设备即可。
-
-1. 运行 `dap` 或 `dap tui`。启动时和接入新设备时，TUI 默认逐台挂载配置盘，读完立即卸载。浏览时显示上次读取的值，按 **R** 逐台重读。需要授权时按系统 `sudo` 提示操作，取消后可按 **R** 重试。
-2. 停止调试、烧录和串口通信。核对 Bus ID 和序列号，按 **Enter** 应用选中的 profile。程序只挂载目标盘，写入并回读校验后立即卸载。重新插拔前仍可按 **U** 撤销。
-3. **看到「配置盘已卸载」就能手动重新插拔，无需退出 TUI。** 也可以按 **Tab** 操作下一台。每次重新接入都会重新读盘，清空该台的旧预览和撤销状态。
-
-**卸载失败时请勿拔线。** 解除占用后按 **R** 重试卸载，程序不会重复写入。若显示「由原工具卸载」，请用原工具卸载已有挂载。
-
-用 `dap tui --no-auto-mount` 或 `dap --no-auto-mount` 关闭本次 TUI 的自动挂卸和残留清理。独立的 `status`、`list`、`set` 和 `undo` 命令仍需已挂载的配置盘。重新插拔后，WSL 需重新转发 USB。手动命令和意外拔线处理见[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)。
-
-## 应用 profile
-
-一份 profile 指定目标地址和无线速率。先停止调试、烧录和串口通信，运行 `dap status` 查看当前模式、配置和各项来源。只有一台烧录器主机且 ID 唯一时，可直接运行 `dap set central`。同名时用 `dap set shared/central` 或 `dap set local/central` 限定来源。同一来源仍有重名时，在 TUI 中逐行选择。
-
-> [!IMPORTANT]
-> **应用 profile 会将烧录器主机切到 `master` 模式。** 当前为 `usb` 或 `slave` 时，即使地址和速率都相同，也会写入模式。请先核对无线对端的设置。`rate = "keep"` 保留原速率，仍会切换模式。
->
-> **必须手动重新插拔烧录器主机，配置才会生效。** 写入校验后按 TUI 的[三行黄色提醒（Linux 手动模式示例）](docs/replug.png)操作。Linux 和 WSL 2 等待配置盘卸载成功，macOS 先弹出配置盘。界面和 `dap status` 显示配置文件中的值，重新上电后仍需核对实际连接的目标板。
-
-### 多台设备分别选择
-
-只检测到一台烧录器主机时，TUI 会自动选中，包括重新插入或拔掉其他设备后只剩一台的情况。多台且尚未选中时，按 **Tab** 选择。接入新设备不会改变已有选择。
-
-按 **↑↓** 预览 profile，核对模式、地址和速率后按 **Enter**，只写入选中的设备。手动按 **Tab** 换台会保留各台预览，自动换台会清空新选中设备的旧预览。每台设备的插拔提醒独立显示，刷新和浏览不会清除提醒。
-
-命令行使用 `dap status` 显示的本机 Bus ID。以下示例分别给两台设备应用不同的 profile，请替换为实际位置。
+安装指定版本后，用 `dap --version` 核对版本号。
 
 ```sh
-dap status
-dap set central --busid 1-1
-dap set tele --busid 1-2
+cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.3.0 --locked --config net.git-fetch-with-cli=true
 ```
 
-也可以组合 `--serial`、`--busid`、`--vid` 和 `--pid`，条件必须同时匹配唯一设备。详见[设备识别与筛选](docs/reference.md#设备识别与筛选)。
+从本地源码安装，在仓库根目录运行 `cargo install --path . --locked`。卸载时运行 `cargo uninstall daplink-switch`。便携版直接删除解压目录。两种方式都会保留[本地配置和备份](docs/reference.md#本地数据)。
 
-### 自定义 profile
+从 v3.0.x 升级时，先按 **S** 获取团队配置。JSON 脚本需将 `BuiltIn` 改为读取 `Source`，将 `ProfileId` 改为读取 `ProfileMatches` 数组。详见[脚本迁移说明](docs/profile-sync.md#脚本与-json)。
 
-运行 `dap config` 获取文件路径和说明。在 `~/.daplink-switch/profiles/local.toml` 中加入下面的内容，将示例地址和速率替换为目标板的实际设置。
-
-```toml
-[[profiles]]
-id = "bench"
-name = "调试台"
-description = "实验室备用板"
-address = "0123abcd"
-rate = "500K"
-```
-
-保存后用 `dap list` 查看，运行 `dap set bench` 应用。配置文件由所有探针共用，编辑文件或插入设备都不会触发写入。字段规则见[自定义 profile](docs/reference.md#自定义-profile)。
-
-## 常用命令
-
-用 `dap --help` 查看全部命令，`dap set --help` 查看切换参数。终端默认用颜色标出当前 profile、提示和错误，可用 `--color never` 关闭。脚本请用 `--json`。
-
-| 命令                   | 功能                                                |
-| ---------------------- | --------------------------------------------------- |
-| `dap` 或 `dap tui`     | 打开终端界面                                        |
-| `dap tui --demo-multi` | 用两台模拟烧录器主机离线练习                        |
-| `dap list`             | 查看设备与全部 profile                              |
-| `dap config`           | 显示目录用途、订阅源和同步信息                      |
-| `dap sync`             | 从 GitHub Issue 更新共享清单                         |
-| `dap sync --stdin`     | 从管道或文件重定向离线导入共享清单                  |
-| `dap sync --dry-run`   | 预览共享清单变更                                     |
-| `dap sync --rollback`  | 离线恢复上一版共享清单                               |
-| `dap set <ID>`         | 用 profile ID 切换配置                              |
-| `dap undo`             | 重新插拔前撤销烧录器主机最近一次写入，恢复原模式    |
-| `dap status --json`    | 输出设备状态，供脚本或 Agent 读取                   |
-
----
-
-[命令与平台参考](docs/reference.md) · [脚本与 Agent](docs/reference.md#脚本与-agent) · [构建与测试](TEAM.md#构建与审查) · [发布流程](TEAM.md#发布流程)
+[命令与平台参考](docs/reference.md) · [构建与测试](TEAM.md#构建与审查) · [发布流程](TEAM.md#发布流程)
