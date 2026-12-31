@@ -2,9 +2,18 @@
 
 [返回 README](../README.md)
 
-[终端按键](#交互界面) · [同步](#共享同步) · [个人配置](#自定义-profile) · [写入与撤销](#写入与撤销) · [USB 与平台](#usb-与平台) · [脚本](#脚本与-agent)
+[安装与卸载](#安装与卸载) · [终端按键](#交互界面) · [同步](#共享同步) · [个人配置](#自定义-profile) · [写入与撤销](#写入与撤销) · [USB 与平台](#usb-与平台) · [脚本](#脚本与-agent)
 
-本文用 `dap` 表示程序。从 ZIP 解压后，请在解压目录打开终端。PowerShell 中用 `.\dap.exe` 替换 `dap`，Linux、WSL 2 和 macOS 中用 `./dap` 替换。
+## 安装与卸载
+
+- 用 **Cargo** 安装或升级时，运行[仓库首页](https://github.com/trident-rm/DAPLink-Switch)的安装命令。若拉取仓库失败，可在命令末尾加 `--config net.git-fetch-with-cli=true`，改用系统 Git。
+- 从**本地源码**安装时，在仓库根目录运行 `cargo install --path . --locked`。
+- 使用 **ZIP** 时，完整解压后在解压目录运行程序。下文的 `dap` 在 PowerShell 中换成 `.\dap.exe`，在 Linux、WSL 2 和 macOS 中换成 `./dap`。
+- **卸载**时，运行 `cargo uninstall daplink-switch` 或删除便携版解压目录。两者都会保留[配置和备份](#本地数据)。
+
+用 `dap --version` 核对版本。若仍显示旧版，用 PowerShell 的 `Get-Command dap -All` 或其他终端的 `type -a dap` 检查命令来源。
+
+从 v3.0.x 升级后，先在 TUI 按 **S** 同步团队配置。旧脚本请按 [JSON 字段说明](#脚本与-agent)更新。
 
 ## 交互界面
 

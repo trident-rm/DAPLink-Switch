@@ -1,13 +1,13 @@
 # 构建与维护
 
-[trident-rm/DAPLink-Switch](https://github.com/trident-rm/DAPLink-Switch) 使用 Rust 开发。安装、切换目标和脚本调用见 [README](README.md)。
+[安装与首次切换](README.md) · [命令与脚本](docs/reference.md) · [发布流程](#发布流程)
 
 ```sh
 git clone https://github.com/trident-rm/DAPLink-Switch.git
 cd DAPLink-Switch
 ```
 
-若安装后仍运行旧版，用 PowerShell 的 `Get-Command dap -All` 或其他终端的 `type -a dap` 检查命令来源。
+进入仓库后，rustup 按 [rust-toolchain.toml](rust-toolchain.toml) 选用 stable 工具链，包含 rustfmt 和 Clippy。
 
 - `main` 用于日常开发。团队安装按版本标签固定。WSL 2 使用 Linux 版，用 `dap config` 定位[自定义 profile](docs/reference.md#自定义-profile)。
 - 团队维护[公开 Issue #1](https://github.com/trident-rm/DAPLink-Switch/issues/1) 正文中唯一的 TOML 清单。请勿提交真实设备配置、备份、个人路径或预编译程序。
@@ -17,7 +17,7 @@ cd DAPLink-Switch
 
 ## 构建与审查
 
-推送到 `main` 或向 `main` 提交 PR 时，[ci.yml](.github/workflows/ci.yml) 在 Linux、Windows 和 macOS 上使用稳定版 Rust 运行 Clippy、单元测试和离线切换测试。三个平台共用 TUI 状态和后台刷新测试。Linux 和 macOS 还会在伪终端中运行发行程序，验证按键、预览、逐台写入与撤销，以及退出时恢复终端。Linux 另行检查格式、最低支持版本 Rust 1.85 和发布脚本。
+推送到 `main` 或向 `main` 提交 PR 时，[ci.yml](.github/workflows/ci.yml) 在 Linux、Windows 和 macOS 上运行 Clippy、单元测试和离线切换测试。Linux 和 macOS 还会在伪终端中验证按键、预览、逐台写入与撤销，以及退出时恢复终端。Linux 另行检查格式、[Cargo.toml](Cargo.toml) 声明的最低支持版本和发布脚本。
 
 `--demo` 和 `--demo-multi` 仅供维护者调试和 CI 验收发行程序。它们在临时目录中运行，不接触真实 USB 或用户配置，界面明确标记为离线演示。请勿在用户文档、命令帮助或发行说明中介绍这两个参数。
 
@@ -35,11 +35,9 @@ cargo run --release --locked -- --demo-multi set trident --busid 1-2 --expect-ra
 uv run --no-project --python '>=3.11' tests/tui_smoke.py target/release/dap
 ```
 
-在 Linux 上复现其余检查时，使用 rustup 和 uv。发布脚本使用 Python 3.11 及以上版本的标准库，并调用 Git 和 Cargo。
+最低版本的安装和测试命令见 [CI 的 checks 任务](.github/workflows/ci.yml)。发布脚本使用 Python 3.11 及以上版本的标准库，并调用 Git 和 Cargo。
 
 ```sh
-rustup toolchain install 1.85.0 --profile minimal
-cargo +1.85.0 test --locked
 uv run --no-project python -B -m unittest discover -s tests
 ```
 

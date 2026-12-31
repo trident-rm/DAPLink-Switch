@@ -1,28 +1,26 @@
 # DAPLink Switch {tag} · {platform}
 
-为 Horco CMSIS-DAP V208 烧录器主机切换无线地址和速率。请完整解压 ZIP，无需安装 Rust。
+为 Horco CMSIS-DAP V208 烧录器主机切换无线地址和速率。
 
-## 打开终端界面
+## 启动
 
-{launch}
+完整解压 ZIP。{launch}
 
 ## 第一次切换
 
-1. **按 S 同步团队配置。** 首次使用时需要获取清单。以后断网也能使用上次保存的配置。同步不会写入设备。
-2. **接入烧录器主机。** 只有一台时自动选中。多台时按 **Tab** 选择，核对 `›` 所指的 Bus ID 和序列号。
-3. **按 ↑ / ↓ 预览。** 对照「当前」和「目标」的模式、地址和速率。应用配置会把 `usb` 或 `slave` 改成 `master`，即使地址和速率相同。`keep` 只保留原速率。
-4. **停止调试、烧录和串口通信，按 Enter 写入。** 等待「已写入并校验」。需要撤销时，在本次连接中按 **U** 恢复上次写入前的配置。
+1. **按 S 同步团队配置**。同步失败时可[手动导入](docs/reference.md#手动导入)。
+2. 接入烧录器主机。多台时**按 Tab 选机**，核对 `›` 所指的 Bus ID 和序列号。
+3. **按 ↑ / ↓ 预览配置**，核对「当前」和「目标」的模式、地址和速率。写入会将模式设为 `master`，`keep` 只保留原速率。
+4. 停止调试、烧录和串口通信，**按 Enter 写入**。拔线前可**按 U 撤销**最近一次写入。
 
 ## 写入或撤销后
 
 {unplug}
 
-重新上电后请核对实际连接的目标板。在主界面按 **Q** 退出。
+**重新插拔主机后配置才会生效。** 请核对实际连接的目标板。按 **Q** 退出 TUI。
 
-## 遇到问题
+## 参考
 
-- **同步失败**时，打开导入页显示的 Issue 链接，复制完整的 TOML 代码块，粘贴回终端。未自动导入时按 **F2**，成功后按 **Enter** 返回。也可以按 **P** [手动导入](docs/reference.md#手动导入)，这会替换全部共享配置。
-- **设备或配置发生变化**时，按 **R** 重新读取，再用方向键选择。
-- **添加个人配置**时，在解压目录运行 `{command} config`，按输出路径编辑用户目录中的 [profiles/local.toml](docs/reference.md#自定义-profile)。同步不会覆盖个人配置。
+按 **R** 刷新设备和配置。运行 `{command} config` 查看[个人配置](docs/reference.md#自定义-profile)和[备份](docs/reference.md#本地数据)的位置。
 
-[按键与命令参考](docs/reference.md) · [本地备份](docs/reference.md#本地数据) · [版本与提交](VERSION.txt) · [第三方声明](docs/THIRD-PARTY-NOTICES.txt)
+[按键与命令](docs/reference.md) · [版本与提交](VERSION.txt) · [第三方声明](docs/THIRD-PARTY-NOTICES.txt)
