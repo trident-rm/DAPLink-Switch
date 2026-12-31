@@ -74,19 +74,19 @@ Linux 挂载测试使用临时的 sysfs、挂载表、本机登记和模拟命�
 
 ### 在本地准备并推送标签
 
-以 `3.3.0` 为例，实际操作时替换为要发布的新版本。
+以 `3.4.0` 为例，实际操作时替换为要发布的新版本。
 
-1. 将 `Cargo.toml` 中的 `[package].version` 改为 `3.3.0`，运行 `cargo check` 同步 `Cargo.lock`。检查锁文件差异，避免带入无关的依赖升级。
-2. 将 [README](README.md) 的 Cargo 安装示例同步到 `--tag v3.3.0`，按需更新升级说明。ZIP 下载链接始终指向最新正式版。完成[本地检查](#构建与审查)并核对改动。
+1. 将 `Cargo.toml` 中的 `[package].version` 改为 `3.4.0`，运行 `cargo check` 同步 `Cargo.lock`。检查锁文件差异，避免带入无关的依赖升级。
+2. 将 [README](README.md) 的 Cargo 安装示例同步到 `--tag v3.4.0`，按需更新升级说明。ZIP 下载链接始终指向最新正式版。完成[本地检查](#构建与审查)并核对改动。
 3. 用下列命令预检标签、提交版本变更并对该提交打标签。确认 `git status --short` 输出为空后再推送。
 
 ```sh
-uv run --no-project scripts/release.py check v3.3.0
+uv run --no-project scripts/release.py check v3.4.0
 git add Cargo.toml Cargo.lock README.md TEAM.md
-git commit -m "release: prepare v3.3.0"
+git commit -m "release: prepare v3.4.0"
 git status --short
-git tag v3.3.0 HEAD
-git push origin refs/tags/v3.3.0
+git tag v3.4.0 HEAD
+git push origin refs/tags/v3.4.0
 ```
 
 ### 自动检查与发布

@@ -7,10 +7,10 @@
 
 ## 安装
 
-用 [Cargo](https://rustup.rs/) 安装 v3.3.0 版本：
+用 [Cargo](https://rustup.rs/) 安装 v3.4.0 版本：
 
 ```sh
-cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.3.0 --locked
+cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.4.0 --locked
 ```
 
 <details>
