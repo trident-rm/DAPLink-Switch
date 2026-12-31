@@ -34,11 +34,10 @@ pub struct Cli {
 #[derive(Args, Default)]
 #[group(multiple = false)]
 struct DemoArgs {
-    /// 单台烧录器主机离线演示，不访问 USB
-    #[arg(long)]
+    // Test fixtures are also used to verify release binaries in CI.
+    #[arg(long, hide = true)]
     demo: bool,
-    /// 两台同序列号烧录器主机离线演示，不访问 USB
-    #[arg(long)]
+    #[arg(long, hide = true)]
     demo_multi: bool,
 }
 
@@ -121,7 +120,7 @@ pub(super) enum Command {
     Sync(SyncArgs),
     /// 应用 profile 并切到 master 模式，例如 dap set shared/central
     #[command(
-        after_help = "支持 master、usb 和 slave。即使地址和速率相同，也会将 usb 或 slave 改为 master。\nID 重名时用 local/ 或 shared/ 限定来源，仍重名时请在 TUI 逐行选择。\nLinux 和 macOS 请先卸载或弹出配置盘。写入后需手动重新插拔烧录器主机才能生效。"
+        after_help = "支持 master、usb 和 slave。即使地址和速率相同，也会将 usb 或 slave 改为 master。\nID 重名时用 local/ 或 shared/ 限定来源，仍重名时请在 TUI 逐行选择。\nLinux 和 WSL 2 执行 dap set 前需挂载配置盘。写入并校验成功后，Linux 和 WSL 2 请卸载配置盘，macOS 请弹出配置盘。\n手动重新插拔烧录器主机后配置才会生效。"
     )]
     Set {
         /// 运行 dap list 查看可用的 profile ID
