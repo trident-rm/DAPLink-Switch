@@ -1,4 +1,7 @@
 //! The terminal owns the visible selection. The worker never picks a target.
+#[cfg(target_os = "linux")]
+mod authorize;
+mod mouse;
 mod paste;
 mod render;
 mod view;
@@ -17,22 +20,25 @@ use crossterm::{
     style::ResetColor,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     io::{self, IsTerminal},
     path::PathBuf,
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use view::View;
-use worker::{Request, Update};
+use worker::{Message, Request, Update};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 struct Terminal {
     colors: bool,
+    mouse: bool,
 }
 impl Terminal {
-    fn enter() -> Result<Self> {
+    fn enter(mouse: bool) -> Result<Self> {
         ensure!(
             io::stdin().is_terminal() && io::stdout().is_terminal(),
             "dap tui 需要交互式终端。脚本请使用 dap status --json。"
@@ -40,16 +46,31 @@ impl Terminal {
         terminal::enable_raw_mode()?;
         let guard = Self {
             colors: anstream::AutoStream::choice(&io::stdout()) != anstream::ColorChoice::Never,
+            mouse,
         };
         crossterm::style::force_color_output(guard.colors);
         execute!(io::stdout(), EnterAlternateScreen, Hide)?;
         #[cfg(unix)]
         execute!(io::stdout(), event::EnableBracketedPaste)?;
+        if mouse {
+            execute!(
+                io::stdout(),
+                event::EnableMouseCapture,
+                event::EnableFocusChange
+            )?;
+        }
         Ok(guard)
     }
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
+        if self.mouse {
+            let _ = execute!(
+                io::stdout(),
+                event::DisableFocusChange,
+                event::DisableMouseCapture
+            );
+        }
         #[cfg(unix)]
         let _ = execute!(io::stdout(), event::DisableBracketedPaste);
         if self.colors {
@@ -63,27 +84,61 @@ impl Drop for Terminal {
 #[derive(Default)]
 struct Screen {
     view: View,
+    mouse: mouse::Mouse,
     paste: Option<paste::Page>,
     notice: Option<Result<String>>,
+    lost_connection: bool,
     writing: bool,
+    reading: bool,
     syncing: bool,
     demo: bool,
 }
 
 impl Screen {
     fn receive(&mut self, update: Update) -> bool {
-        if update.result.is_none() && update.synced.is_none() && update.state == self.view.state {
+        if !std::mem::take(&mut self.reading)
+            && update.result.is_none()
+            && update.synced.is_none()
+            && update.state == self.view.state
+        {
             return false;
         }
+        self.mouse.cancel();
         self.view.update(update.state);
-        self.notice = update.result.map(|result| {
+        if let Some(result) = update.result {
             self.writing = false;
-            result.map(|(port, outcome)| {
-                self.view
+            self.lost_connection = false;
+            self.notice = Some(result.map(|(port, outcome)| {
+                let bus = port.usb.bus_id.clone();
+                let retained = self
+                    .view
                     .finish_write(port, outcome.changed, outcome.replug);
+                #[cfg(target_os = "linux")]
+                if outcome.unmount_failed && !retained {
+                    self.lost_connection = true;
+                    return format!(
+                        "Bus {bus} 卸载失败，请勿拔线。按 R 重试。{}",
+                        outcome.message
+                    );
+                }
+                if outcome.replug && !retained {
+                    // A reset can drop the original connection before the
+                    // worker publishes the result. Never warn on a new probe.
+                    self.lost_connection = true;
+                    return format!(
+                        "Bus {bus} 已写入，生效未确认。请核对原主机。{} {}",
+                        crate::engine::REPLUG,
+                        outcome.message
+                    );
+                }
+                if !retained && outcome.changed {
+                    return format!("Bus {bus} {}", outcome.message);
+                }
                 outcome.message
-            })
-        });
+            }));
+        } else if !self.lost_connection {
+            self.notice = None;
+        }
         if let Some(result) = update.synced {
             self.syncing = false;
             if let Some(page) = &mut self.paste {
@@ -103,6 +158,7 @@ impl Screen {
     }
 
     fn event(&mut self, event: Event, requests: &SyncSender<Request>) -> Result<bool> {
+        self.mouse.cancel();
         if let Some(page) = &mut self.paste {
             if page.handle(event, requests)? {
                 self.paste = None;
@@ -115,7 +171,14 @@ impl Screen {
                 {
                     return Ok(true);
                 }
-                self.key(key.code, requests)?;
+                if !self.reading {
+                    if matches!(key.code, KeyCode::Enter | KeyCode::Char('u' | 'U'))
+                        && !render::fits(terminal::size()?)
+                    {
+                        return Ok(false);
+                    }
+                    self.key(key.code, requests)?;
+                }
             }
         }
         Ok(false)
@@ -123,6 +186,7 @@ impl Screen {
 
     fn key(&mut self, code: KeyCode, requests: &SyncSender<Request>) -> Result<()> {
         self.notice = None;
+        self.lost_connection = false;
         match code {
             KeyCode::Char('p' | 'P') if !self.syncing => {
                 if let Some(source) = &self.view.state.subscription {
@@ -152,9 +216,6 @@ impl Screen {
                 }
             }
             KeyCode::Enter | KeyCode::Char('u' | 'U') => {
-                if !render::fits(terminal::size()?) {
-                    return Ok(());
-                }
                 match self.view.action(code != KeyCode::Enter) {
                     Err(e) => self.notice = Some(Err(e)),
                     Ok(change) => match requests.try_send(Request::Change(Box::new(change))) {
@@ -176,17 +237,41 @@ fn interact(
     terminal: Terminal,
     host: &dyn Host,
     requests: SyncSender<Request>,
-    updates: Receiver<Update>,
+    updates: Receiver<Message>,
 ) -> Result<u8> {
     let mut screen = Screen {
         demo: host.is_demo(),
+        mouse: mouse::Mouse::new(terminal.mouse),
         ..Screen::default()
     };
     let mut renderer = render::Renderer::new(terminal.colors);
+    #[cfg(target_os = "linux")]
+    let mut terminal = terminal;
     let mut dirty = false;
     loop {
         match updates.try_recv() {
-            Ok(update) => dirty |= screen.receive(update),
+            Ok(Message::Update(update)) => dirty |= screen.receive(*update),
+            #[cfg(target_os = "linux")]
+            Ok(Message::Refreshing) => {
+                screen.mouse.cancel();
+                screen.reading = true;
+                dirty = true;
+            }
+            #[cfg(target_os = "linux")]
+            Ok(Message::Authorize(reply)) => {
+                // Never route a paste into a password prompt.
+                if screen.paste.is_some() {
+                    let _ = reply.send(Err(anyhow::anyhow!("请退出导入页后按 R 授权。")));
+                    continue;
+                }
+                screen.mouse.cancel();
+                drop(terminal);
+                let result = authorize::sudo();
+                terminal = Terminal::enter(screen.mouse.enabled)?;
+                renderer = render::Renderer::new(terminal.colors);
+                dirty = true;
+                let _ = reply.send(result);
+            }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => bail!("检测任务已停止。"),
         }
@@ -198,19 +283,62 @@ fn interact(
         if !event::poll(Duration::from_millis(50))? {
             continue;
         }
-        if screen.event(event::read()?, &requests)? {
-            break;
+        match event::read()? {
+            Event::Mouse(mouse) => {
+                if !screen.mouse.enabled {
+                    continue;
+                }
+                // The import page can have a pending redraw after a paste.
+                // Never dispatch a pointer event against the previous page.
+                if dirty {
+                    renderer.draw(&mut screen, host.label())?;
+                    dirty = false;
+                }
+                if matches!(
+                    mouse.kind,
+                    event::MouseEventKind::Down(_) | event::MouseEventKind::Up(_)
+                ) && !renderer.current()?
+                {
+                    screen.mouse.cancel();
+                    dirty = true;
+                    continue;
+                }
+                match screen.mouse_event(mouse, renderer.hit(mouse), Instant::now(), &requests)? {
+                    mouse::Effect::Quit => break,
+                    mouse::Effect::Redraw => dirty = true,
+                    mouse::Effect::None => {}
+                }
+            }
+            other => {
+                if screen.event(other, &requests)? {
+                    break;
+                }
+                dirty = true;
+            }
         }
-        dirty = true;
     }
     Ok(0)
 }
 
-pub fn run(home: PathBuf, host: &(dyn Host + Sync), filter: &Filter) -> Result<u8> {
-    let terminal = Terminal::enter()?;
-    std::thread::scope(|scope| {
+pub fn run(
+    home: PathBuf,
+    host: &(dyn Host + Sync),
+    filter: &Filter,
+    mouse: bool,
+    #[cfg(target_os = "linux")] auto_mount: bool,
+) -> Result<u8> {
+    let terminal = Terminal::enter(mouse)?;
+    #[cfg(target_os = "linux")]
+    let closing = AtomicBool::new(false);
+    #[cfg(target_os = "linux")]
+    let mut session = (auto_mount && !host.is_demo())
+        .then(|| crate::linux::mount::Session::new(&home, filter, &closing));
+    let result = std::thread::scope(|scope| {
         let (send, requests) = mpsc::sync_channel(1);
         let (publish, updates) = mpsc::sync_channel(1);
+        #[cfg(target_os = "linux")]
+        let mounts = session.as_mut();
+        let home = home.clone();
         scope.spawn(move || {
             worker::run(
                 Engine { home, host },
@@ -218,10 +346,21 @@ pub fn run(home: PathBuf, host: &(dyn Host + Sync), filter: &Filter) -> Result<u
                 requests,
                 publish,
                 REFRESH_INTERVAL,
+                #[cfg(target_os = "linux")]
+                mounts,
             )
         });
-        interact(terminal, host, send, updates)
-    })
+        let result = interact(terminal, host, send, updates);
+        #[cfg(target_os = "linux")]
+        closing.store(true, Ordering::Relaxed);
+        result
+    });
+    // The terminal has been restored and any in-flight operation has finished.
+    #[cfg(target_os = "linux")]
+    if let Some(session) = session {
+        session.close(authorize::sudo)?;
+    }
+    result
 }
 
 #[cfg(test)]

@@ -32,13 +32,13 @@ fn narrow_import_page_wraps_the_full_link_and_keeps_exit_visible() {
     };
     let url = source.url();
     let mut page = Page::new(source, Some("无法连接 GitHub。".into()));
-    let lines = paste_layout(&mut page, false, 38, 13);
+    let lines = paste_layout(&mut page, false, 38, 13, None);
     let text: String = lines.iter().map(|line| line.text.as_str()).collect();
     assert!(text.contains(&url));
     assert!(text.contains("等待粘贴") && text.contains("F2"));
     assert!(lines.last().unwrap().text.contains("↑↓"));
     page.scroll = usize::MAX;
-    let end = paste_layout(&mut page, false, 38, 13);
+    let end = paste_layout(&mut page, false, 38, 13, None);
     assert!(end
         .iter()
         .any(|line| line.text.contains("替换全部共享配置")));
@@ -256,6 +256,60 @@ fn replug_reminder_occupies_three_centered_rows_between_the_lists() -> anyhow::R
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn replug_steps_reflect_who_will_unmount_each_probe() -> anyhow::Result<()> {
+    use crate::engine::MountStatus;
+    let mut screen = two_hosts()?;
+    screen.demo = false;
+    for (i, mount, expected) in [
+        (0, MountStatus::Unmounted, "配置盘已卸载，可直接重新插拔"),
+        (1, MountStatus::Existing, "请先用原工具卸载配置盘"),
+    ] {
+        screen.view.state.devices[i].mount = mount;
+        screen.view.navigate(KeyCode::Tab);
+        let port = screen.view.device().unwrap().port.clone();
+        screen.view.finish_write(port, true, true);
+        for width in [38, 76] {
+            let lines = layout(&screen, "Linux USB", width, 13);
+            assert!(lines.iter().any(|l| l.text.trim() == expected));
+            assert!(lines.iter().all(|l| l.text.width() <= width));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn failed_unmount_does_not_hide_the_write_or_suggest_unplugging() -> anyhow::Result<()> {
+    let mut screen = two_hosts()?;
+    screen.demo = false;
+    screen.view.navigate(KeyCode::Tab);
+    let device = &mut screen.view.state.devices[0];
+    device.mount = crate::engine::MountStatus::UnmountFailed;
+    device.ready = false;
+    device.issue = "卸载失败，请勿拔线。按 R 重试。".into();
+    let port = device.port.clone();
+    screen.notice = Some(Ok("已写入并校验".into()));
+    for replug in [true, false] {
+        screen.view.finish_write(port.clone(), true, replug);
+        assert_eq!(screen.view.needs_replug(), replug);
+        for width in [38, 76] {
+            let lines = layout(&screen, "Linux USB", width, 13);
+            for text in ["已写入并校验", "卸载失败，请勿拔线", "按 R 重试卸载"]
+            {
+                assert!(lines.iter().any(|l| l.text.contains(text)), "{text}");
+            }
+            assert!(!lines.iter().any(|l| l.text.contains("重新插拔")));
+        }
+    }
+    screen.reading = true;
+    let lines = layout(&screen, "Linux USB", 38, 13);
+    assert!(lines.iter().any(|l| l.text.contains("请勿拔线")));
+    assert!(!lines.iter().any(|l| l.text.contains("按 R 重试卸载")));
+    Ok(())
+}
+
+#[test]
 fn primary_shortcut_tracks_device_selection_preview_and_undo() -> anyhow::Result<()> {
     let mut screen = two_hosts()?;
     assert_eq!(bars::next_key(&screen), "Tab");
@@ -384,3 +438,5 @@ fn redraw_skips_unchanged_rows_and_invalidates_them_on_resize() -> anyhow::Resul
     assert!(narrow.contains("1-1") && narrow.contains("1-2"));
     Ok(())
 }
+
+mod pointer;

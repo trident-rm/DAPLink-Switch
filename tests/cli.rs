@@ -66,8 +66,14 @@ fn help_matches_each_command() {
     let set = help(&["set", "--help"]);
     assert!(set.contains("<ID>") && set.contains("--expect-rate") && set.contains("--busid"));
     assert!(set.contains("master") && set.contains("usb") && set.contains("slave"));
+    assert!(set.contains("写入并校验成功后"));
+    assert!(set.contains("配套固件") && set.contains("手动插拔"));
+    assert!(set.contains("Linux 和 WSL 2 执行 dap set 前需挂载配置盘"));
     let tui = help(&["tui", "--help"]);
     assert!(tui.contains("烧录器主机") && tui.contains("只有一台时自动选中"));
+    assert_eq!(tui.contains("--no-auto-mount"), cfg!(target_os = "linux"));
+    assert_eq!(root.contains("--no-auto-mount"), cfg!(target_os = "linux"));
+    assert!(!set.contains("--no-auto-mount"));
     assert!(help(&["help", "undo"]).contains("--expect"));
     assert!(!help(&["status", "-h"]).contains("--expect"));
     assert!(!help(&["tui", "-h"]).contains("--json"));
@@ -75,6 +81,45 @@ fn help_matches_each_command() {
     assert!(config.contains("--json") && !config.contains("--demo") && !config.contains("--vid"));
     let sync = help(&["sync", "--help"]);
     assert!(sync.contains("--stdin") && !sync.contains("--paste"));
+}
+
+#[test]
+fn debug_options_are_absent_from_help_and_typo_suggestions() {
+    for command in [
+        None,
+        Some("tui"),
+        Some("status"),
+        Some("list"),
+        Some("set"),
+        Some("undo"),
+    ] {
+        for arg in ["-h", "--help", "--dem", "--dem-multi"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_dap"))
+                .args(command)
+                .arg(arg)
+                .env("NO_COLOR", "1")
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(!text.contains("--demo") && !text.contains("演示"), "{text}");
+        }
+    }
+    for (typo, expected) in [("--dem", None), ("--seria", Some("--serial"))] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dap"))
+            .args(["status", typo, "--json"])
+            .output()
+            .unwrap();
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let message = json["Message"].as_str().unwrap();
+        assert!(!message.contains("--demo"), "{message}");
+        if let Some(flag) = expected {
+            assert!(message.contains(flag), "{message}");
+        }
+    }
 }
 
 #[test]
@@ -214,6 +259,8 @@ fn set_uses_profile_id_only() {
         assert_eq!(d["Rate"], "2M");
         assert!(d.get("Id").is_none() && d.get("UndoId").is_none());
         assert_eq!(out["Changed"], id != "trident");
+        assert_eq!(out["ReplugRequired"], false);
+        assert_eq!(out["RadioVerified"], false);
         if id != "trident" {
             assert_eq!(d["UndoAddress"], "1af12ab4");
             assert_eq!(d["UndoRate"], "2M");

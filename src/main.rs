@@ -48,7 +48,14 @@ fn set_color(color: ColorChoice) {
 
 // Help, version and invalid invocations return before clap can construct Cli.
 // Only recover output preferences here, never a command or a device selector.
-fn print_clap(error: clap::Error, args: &[OsString], json: bool) -> ExitCode {
+fn print_clap(mut error: clap::Error, args: &[OsString], json: bool) -> ExitCode {
+    // clap's spelling suggestions also consider options hidden from help.
+    use clap::error::{ContextKind, ContextValue};
+    if matches!(error.get(ContextKind::SuggestedArg),
+        Some(ContextValue::String(flag)) if matches!(flag.as_str(), "--demo" | "--demo-multi"))
+    {
+        error.remove(ContextKind::SuggestedArg);
+    }
     if json && error.use_stderr() {
         json_error(error.to_string().trim_end());
     } else {

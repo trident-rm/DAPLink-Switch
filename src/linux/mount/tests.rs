@@ -3,8 +3,8 @@ use super::*;
 use crate::engine::Demo;
 use std::os::unix::fs::symlink;
 
-const SN: &str = "0123ABCD";
-const UID: u32 = 1000;
+pub(super) const SN: &str = "0123ABCD";
+pub(super) const UID: u32 = 1000;
 const MOUNT: Request = Request::Mount {
     no_auto_unmount: false,
 };
@@ -12,15 +12,15 @@ const NO_CLEANUP: Request = Request::Mount {
     no_auto_unmount: true,
 };
 
-struct Fixture {
-    tmp: tempfile::TempDir,
-    sys: PathBuf,
-    table: PathBuf,
-    dev: u64,
+pub(super) struct Fixture {
+    pub(super) tmp: tempfile::TempDir,
+    pub(super) sys: PathBuf,
+    pub(super) table: PathBuf,
+    pub(super) dev: u64,
 }
 
 impl Fixture {
-    fn new() -> Result<Self> {
+    pub(super) fn new() -> Result<Self> {
         let tmp = tempfile::tempdir()?;
         let sys = tmp.path().join("sys");
         let table = tmp.path().join("mountinfo");
@@ -37,7 +37,7 @@ impl Fixture {
         Ok(f)
     }
 
-    fn add(&self, usb: &str, node: &str, dev: u64, serial: &str) -> Result<()> {
+    pub(super) fn add(&self, usb: &str, node: &str, dev: u64, serial: &str) -> Result<()> {
         let parent = self.tmp.path().join(usb);
         let path = parent.join("host/block").join(node);
         fs::create_dir_all(&path)?;
@@ -48,14 +48,14 @@ impl Fixture {
         Ok(())
     }
 
-    fn select(&self, filter: &Filter) -> Result<Block> {
+    pub(super) fn select(&self, filter: &Filter) -> Result<Block> {
         self.volumes()
             .target(MOUNT, filter, UID)?
             .disk
             .context(NO_DISK)
     }
 
-    fn volumes(&self) -> Volumes<'_> {
+    pub(super) fn volumes(&self) -> Volumes<'_> {
         Volumes {
             sys: &self.sys,
             table: &self.table,
@@ -64,13 +64,13 @@ impl Fixture {
         }
     }
 
-    fn managed(&self) -> PathBuf {
+    pub(super) fn managed(&self) -> PathBuf {
         self.tmp
             .path()
             .join("daplink-switch-1000-FAED-4873-0123ABCD-1-1")
     }
 
-    fn mounted(&self, root: &Path) -> Result<()> {
+    pub(super) fn mounted(&self, root: &Path) -> Result<()> {
         let demo = Demo::create(self.tmp.path())?;
         fs::rename(demo.0, root)?;
         fs::write(
@@ -86,7 +86,7 @@ impl Fixture {
 
     // Simulate a previous connection on the same bus, whose device 8:64
     // has since disappeared. Keep the new connection available for mount.
-    fn stale(&self, registered: bool) -> Result<()> {
+    pub(super) fn stale(&self, registered: bool) -> Result<()> {
         let v = self.volumes();
         let mut old = self.select(&Filter::default())?;
         old.dev = device_number("8:64").unwrap();
@@ -116,7 +116,7 @@ impl Fixture {
     }
 }
 
-fn serial(sn: &str) -> Filter {
+pub(super) fn serial(sn: &str) -> Filter {
     Filter {
         serial: Some(sn.into()),
         ..Filter::default()
@@ -140,7 +140,7 @@ fn same_serial_different_ports_have_separate_mounts() -> Result<()> {
     Ok(())
 }
 
-fn key(dev: u64) -> String {
+pub(super) fn key(dev: u64) -> String {
     format!("{}:{}", libc::major(dev), libc::minor(dev))
 }
 
@@ -174,6 +174,44 @@ fn restart_only_restores_a_unique_unmounted_new_connection() -> Result<()> {
 }
 
 #[test]
+fn cli_restart_requires_the_written_mount_and_an_intact_registration() -> Result<()> {
+    let f = Fixture::new()?;
+    let v = f.volumes();
+    let disk = f.select(&Filter::default())?;
+    let attached = v
+        .remount(&disk, UID, |_, _, root| f.mounted(root))?
+        .unwrap();
+    let mut stale = attached.port.clone();
+    stale.arrival += 1;
+    let unexpected = |_: Action, _: Option<&Block>, _: &Path| -> Result<()> {
+        panic!("must not detach another mount")
+    };
+    assert!(v.unmount_for_restart(&stale, UID, unexpected).is_err());
+    let mut other = disk.clone();
+    other.connection = Some("previous".into());
+    v.register(UID, &other, &attached.mount)?;
+    assert!(v
+        .unmount_for_restart(&attached.port, UID, unexpected)
+        .is_err());
+    v.register(UID, &disk, &attached.mount)?;
+    v.unmount_for_restart(&attached.port, UID, |op, live, root| {
+        assert_eq!(op, Action::Unmount);
+        assert_eq!(live, Some(&disk));
+        assert_eq!(root, f.managed());
+        Ok(fs::write(&f.table, "")?)
+    })?;
+    assert!(v.table()?.is_empty());
+    assert_eq!(fs::read_dir(&v.records)?.count(), 0);
+    f.stale(true)?;
+    assert!(v
+        .unmount_for_restart(&attached.port, UID, unexpected)
+        .is_err());
+    assert!(v.remount(&disk, UID, unexpected).is_err());
+    assert_eq!(v.table()?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn select_whole_disk_or_unique_partition_by_usb_serial() -> Result<()> {
     let f = Fixture::new()?;
     assert_eq!(f.select(&Filter::default())?.dev, f.dev);
@@ -192,6 +230,26 @@ fn select_whole_disk_or_unique_partition_by_usb_serial() -> Result<()> {
     fs::write(f.tmp.path().join("1-2/serial"), "../../oops")?;
     assert!(candidates(&f.sys)?.is_empty());
     assert!(hint(&f.sys, &[]).contains("usbipd"));
+    Ok(())
+}
+
+#[test]
+fn only_a_fresh_mount_of_the_expected_connection_returns_its_identity() -> Result<()> {
+    let f = Fixture::new()?;
+    let v = f.volumes();
+    let all = Filter::default();
+    let disk = f.select(&all)?;
+    let mut replaced = disk.clone();
+    replaced.connection = Some("earlier".into());
+    assert!(v
+        .apply(MOUNT, &all, UID, Some(&replaced), |_, _, _| {
+            panic!("device changed between discovery and mounting")
+        })
+        .is_err());
+    let (_, mounted) = v.apply(MOUNT, &all, UID, Some(&disk), |_, _, root| f.mounted(root))?;
+    assert_eq!(mounted.as_ref().map(|a| &a.mount), v.table()?.first());
+    let (_, reused) = v.apply(MOUNT, &all, UID, Some(&disk), |_, _, _| panic!("reuse"))?;
+    assert!(reused.is_none());
     Ok(())
 }
 

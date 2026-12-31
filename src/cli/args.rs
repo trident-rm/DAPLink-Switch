@@ -21,6 +21,13 @@ pub struct Cli {
     /// 终端颜色
     #[arg(long, global = true, value_enum, default_value_t)]
     pub color: ColorChoice,
+    /// 本次 TUI 关闭鼠标操作，保留终端原生的文本选择
+    #[arg(long)]
+    no_mouse: bool,
+    /// 本次 TUI 只使用已有挂载，关闭按需挂卸和残留清理
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    no_auto_mount: bool,
     #[command(flatten)]
     before: WriteArgs,
     #[command(subcommand)]
@@ -30,11 +37,10 @@ pub struct Cli {
 #[derive(Args, Default)]
 #[group(multiple = false)]
 struct DemoArgs {
-    /// 单台烧录器主机离线演示，不访问 USB
-    #[arg(long)]
+    // Test fixtures are also used to verify release binaries in CI.
+    #[arg(long, hide = true)]
     demo: bool,
-    /// 两台同序列号烧录器主机离线演示，不访问 USB
-    #[arg(long)]
+    #[arg(long, hide = true)]
     demo_multi: bool,
 }
 
@@ -62,6 +68,13 @@ pub(super) struct SyncArgs {
 
 #[derive(Args, Default)]
 pub(super) struct Interactive {
+    /// 关闭鼠标操作，保留终端原生的文本选择
+    #[arg(long)]
+    pub no_mouse: bool,
+    /// 关闭自动挂卸和残留清理。默认按需挂载配置盘，读写后立即卸载
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    pub no_auto_mount: bool,
     #[command(flatten)]
     demos: DemoArgs,
     #[command(flatten)]
@@ -113,7 +126,7 @@ pub(super) enum Command {
     Sync(SyncArgs),
     /// 应用 profile 并切到 master 模式，例如 dap set shared/central
     #[command(
-        after_help = "支持 master、usb 和 slave。即使地址和速率相同，也会将 usb 或 slave 改为 master。\nID 重名时用 local/ 或 shared/ 限定来源，仍重名时请在 TUI 逐行选择。\n配套固件可在写入后自动生效。其他情况请按提示重新插拔。Linux 和 macOS 手动插拔前先卸载或弹出配置盘。"
+        after_help = "支持 master、usb 和 slave。即使地址和速率相同，也会将 usb 或 slave 改为 master。\nID 重名时用 local/ 或 shared/ 限定来源，仍重名时请在 TUI 逐行选择。\nLinux 和 WSL 2 执行 dap set 前需挂载配置盘。写入并校验成功后，配套固件可自动生效。\n若提示手动插拔，Linux 和 WSL 2 请先卸载仍挂载的配置盘，macOS 请先弹出配置盘。"
     )]
     Set {
         /// 运行 dap list 查看可用的 profile ID
@@ -122,10 +135,13 @@ pub(super) enum Command {
         args: WriteArgs,
     },
     /// 撤销烧录器主机本次连接中的最近一次切换，恢复原模式
-    Undo(WriteArgs),
-    /// 终端界面，Tab 切换烧录器主机，↑↓ 预览，Enter 应用
     #[command(
-        after_help = "未连接烧录器主机时也可浏览 profile。S 同步，P 粘贴导入，R 刷新本地列表和设备。\n只有一台时自动选中，多台时按 Tab 选择。应用时切到 master。U 撤销，Q 或 Esc 退出。"
+        after_help = "热切换成功后仍可撤销。软件重启或重新插拔后，旧连接的撤销记录失效。\nLinux 和 WSL 2 执行 dap undo 前需挂载配置盘。撤销后请按提示核对生效结果。"
+    )]
+    Undo(WriteArgs),
+    /// 终端界面，滚轮选机或预览，单击配置直接写入，也可用 Tab、↑↓ 和 Enter
+    #[command(
+        after_help = "未连接烧录器主机时也可浏览 profile。S 同步，P 粘贴导入，R 刷新本地列表和设备。\n只有一台时自动选中，多台时单击主机或按 Tab 选择。按 ↑↓ 预览配置。\n滚轮在主机列表中切换设备，在配置列表中切换预览。悬停只提示可点击。\n单击配置行直接写入该行，按 Enter 写入预览目标。写入时切到 master。U 撤销，Q 或 Esc 退出。\n配套固件可在写入后热切换或重启。Linux 和 WSL 2 的 TUI 对已有挂载只请求热切换。"
     )]
     Tui(Interactive),
     /// 挂载 Linux / WSL 2 配置盘，必要时先清理目标位置已登记的失效挂载
@@ -171,6 +187,21 @@ impl Cli {
                 Command::Status(Query::default())
             }
         });
+        if self.no_mouse {
+            let Command::Tui(tui) = &mut command else {
+                anyhow::bail!("--no-mouse 只能用于交互式 TUI。");
+            };
+            ensure!(!tui.no_mouse, "--no-mouse 请只指定一次。");
+            tui.no_mouse = true;
+        }
+        #[cfg(target_os = "linux")]
+        if self.no_auto_mount {
+            let Command::Tui(tui) = &mut command else {
+                anyhow::bail!("--no-auto-mount 只能用于交互式 TUI。");
+            };
+            ensure!(!tui.no_auto_mount, "--no-auto-mount 请只指定一次。");
+            tui.no_auto_mount = true;
+        }
         if let Command::Set { args, .. } | Command::Undo(args) = &mut command {
             merge(&mut args.expect, before.expect, "--expect")?;
             merge(&mut args.expect_rate, before.expect_rate, "--expect-rate")?;
@@ -222,6 +253,61 @@ impl Cli {
         };
         Ok((opts, command))
     }
+}
+
+#[test]
+fn mouse_capture_is_the_tui_default_only() -> Result<()> {
+    for (args, disabled) in [
+        (vec!["tui"], false),
+        (vec!["tui", "--no-mouse"], true),
+        (vec!["--no-mouse", "tui"], true),
+    ] {
+        let (_, Command::Tui(tui)) = Cli::try_parse_from(args)?.resolve()? else {
+            panic!("expected TUI")
+        };
+        assert_eq!(tui.no_mouse, disabled);
+    }
+    assert!(Cli::try_parse_from(["--no-mouse", "status"])?
+        .resolve()
+        .is_err());
+    assert!(Cli::try_parse_from(["status", "--no-mouse"]).is_err());
+    assert!(Cli::try_parse_from(["--no-mouse", "tui", "--no-mouse"])?
+        .resolve()
+        .is_err());
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn automatic_mounts_are_the_tui_default_only() -> Result<()> {
+    for (args, disabled) in [
+        (vec!["tui"], false),
+        (vec!["tui", "--no-auto-mount"], true),
+        (vec!["--no-auto-mount", "tui"], true),
+    ] {
+        let (_, command) = Cli::try_parse_from(args)?.resolve()?;
+        let Command::Tui(tui) = command else {
+            panic!("expected TUI")
+        };
+        assert_eq!(tui.no_auto_mount, disabled);
+    }
+    for other in ["status", "list", "set", "undo", "sync", "mount", "unmount"] {
+        let mut args = vec![other];
+        if other == "set" {
+            args.push("central");
+        }
+        let mut prefix = vec!["--no-auto-mount"];
+        prefix.extend_from_slice(&args);
+        assert!(Cli::try_parse_from(prefix)?.resolve().is_err());
+        args.push("--no-auto-mount");
+        assert!(Cli::try_parse_from(args).is_err());
+    }
+    assert!(
+        Cli::try_parse_from(["--no-auto-mount", "tui", "--no-auto-mount"])?
+            .resolve()
+            .is_err()
+    );
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "linux"))]

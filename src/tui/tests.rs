@@ -184,6 +184,80 @@ fn replug_reminders_follow_the_written_connection_across_refresh_and_navigation(
 }
 
 #[test]
+fn lost_activation_result_stays_visible_without_following_a_replacement() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let demo = Demo::create(dir.path())?;
+    let engine = Engine {
+        home: dir.path().join("state"),
+        host: &demo,
+    };
+    let mut screen = Screen::default();
+    screen.view.update(engine.state()?);
+    let original = screen.view.device().unwrap().port.clone();
+    screen.receive(Update {
+        state: engine.local_state(),
+        result: Some(Ok((
+            original,
+            crate::engine::Outcome {
+                message: "已写入并校验。等待重启超时。".into(),
+                changed: true,
+                replug: true,
+                #[cfg(target_os = "linux")]
+                unmount_failed: false,
+            },
+        ))),
+        synced: None,
+    });
+    let mut replacement = engine.state()?;
+    replacement.devices[0].port.connection = Some("new".into());
+    screen.receive(Update {
+        state: replacement,
+        result: None,
+        synced: None,
+    });
+    assert!(!screen.view.needs_replug());
+    let message = screen.notice.as_ref().unwrap().as_ref().unwrap();
+    assert!(message.contains("Bus 1-1") && message.contains("超时") && message.contains("手动"));
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn reboot_cleanup_warning_identifies_the_original_bus_even_after_selection_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let demo = Demo::multiple(dir.path())?;
+    let engine = Engine {
+        home: dir.path().join("state"),
+        host: &demo,
+    };
+    let mut screen = Screen::default();
+    screen.view.update(engine.state()?);
+    screen.view.select_device(0);
+    let original = screen.view.device().unwrap().port.clone();
+    let mut updated = engine.state()?;
+    updated.devices.remove(0);
+    screen.receive(Update {
+        state: updated,
+        result: Some(Ok((
+            original,
+            crate::engine::Outcome {
+                message: "已写入并校验。自动生效未确认。".into(),
+                changed: true,
+                replug: true,
+                unmount_failed: true,
+            },
+        ))),
+        synced: None,
+    });
+    assert_eq!(screen.view.device().unwrap().usb.bus_id, "1-2");
+    assert!(!screen.view.needs_replug());
+    let message = screen.notice.as_ref().unwrap().as_ref().unwrap();
+    assert!(message.contains("Bus 1-1") && message.contains("请勿拔线"));
+    assert!(message.contains("已写入并校验") && !message.contains("重新插拔"));
+    Ok(())
+}
+
+#[test]
 fn profile_changes_require_fresh_selection_but_do_not_block_undo() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let demo = Demo::create(dir.path())?;
@@ -275,13 +349,24 @@ fn worker_refreshes_without_input_then_processes_explicit_writes() -> Result<()>
                 requests,
                 publish,
                 Duration::from_millis(20),
+                #[cfg(target_os = "linux")]
+                None,
             )
         });
         // Drop both endpoints before the scoped join, including on failure.
         let (send, updates) = (send, updates);
+        let receive = || -> Result<Update> {
+            match updates.recv_timeout(Duration::from_secs(3))? {
+                Message::Update(update) => Ok(*update),
+                #[cfg(target_os = "linux")]
+                Message::Authorize(_) | Message::Refreshing => {
+                    panic!("demo must never manage mounts")
+                }
+            }
+        };
         let wait = |screen: &mut Screen, ready: fn(&Screen) -> bool| -> Result<()> {
             for _ in 0..20 {
-                screen.receive(updates.recv_timeout(Duration::from_secs(3))?);
+                screen.receive(receive()?);
                 if ready(screen) {
                     return Ok(());
                 }
@@ -302,7 +387,7 @@ fn worker_refreshes_without_input_then_processes_explicit_writes() -> Result<()>
             assert!(screen.notice.as_ref().unwrap().is_ok());
             assert!(!screen.view.needs_replug(), "demo only");
             send.send(Request::Refresh)?;
-            assert!(!screen.receive(updates.recv_timeout(Duration::from_secs(3))?));
+            assert!(!screen.receive(receive()?));
             assert!(screen.notice.as_ref().unwrap().is_ok());
         }
         Ok(())
@@ -501,5 +586,56 @@ fn refreshing_a_changed_shared_row_drops_only_the_affected_preview() -> Result<(
     assert!(view.action(false).is_err());
     assert!(worker::change(&engine, &Filter::default(), queued).is_err());
     assert!(!engine.home.join("backups").exists());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quitting_with_a_pending_password_request_releases_the_worker() -> Result<()> {
+    let (worker, ui) = mpsc::sync_channel(1);
+    let (reply, answer) = mpsc::sync_channel(1);
+    worker.send(Message::Authorize(reply))?;
+    drop(ui);
+    assert!(matches!(
+        answer.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn managed_preview_and_reminder_survive_remount_but_never_a_new_connection() -> Result<()> {
+    use crate::engine::MountStatus;
+    let dir = tempfile::tempdir()?;
+    let demo = Demo::create(dir.path())?;
+    let engine = Engine {
+        home: dir.path().join("state"),
+        host: &demo,
+    };
+    let state = |mount: MountStatus, seq| -> Result<crate::engine::State> {
+        let mut state = engine.state()?;
+        let device = &mut state.devices[0];
+        device.mount = mount;
+        device.port.connection = None;
+        device.port.diskseq = Some(seq);
+        if mount == MountStatus::Unmounted {
+            device.port.root.clear();
+        } else {
+            device.port.arrival = 71;
+        }
+        Ok(state)
+    };
+    let mut view = View::default();
+    view.update(state(MountStatus::Unmounted, 10)?);
+    let port = view.device().unwrap().port.clone();
+    view.finish_write(port, true, true);
+    view.navigate(KeyCode::Down);
+    for mount in [MountStatus::Existing, MountStatus::Unmounted] {
+        view.update(state(mount, 10)?);
+        assert!(view.needs_replug() && view.preview().is_some());
+    }
+    view.update(state(MountStatus::Unmounted, 11)?);
+    assert!(!view.needs_replug() && view.preview().is_none());
     Ok(())
 }

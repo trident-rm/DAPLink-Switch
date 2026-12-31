@@ -90,7 +90,14 @@ impl Options {
             }
             Command::Config(_) => self.config(&e.home),
             Command::Sync(args) => self.sync(&e.home, args),
-            Command::Tui(target) => crate::tui::run(e.home, host, &target.filter),
+            Command::Tui(target) => crate::tui::run(
+                e.home,
+                host,
+                &target.filter,
+                !target.no_mouse,
+                #[cfg(target_os = "linux")]
+                !target.no_auto_mount,
+            ),
             #[cfg(target_os = "linux")]
             Command::Mount {
                 no_auto_unmount,

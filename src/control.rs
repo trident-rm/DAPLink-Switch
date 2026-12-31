@@ -91,12 +91,25 @@ fn reconnected(old: &Port, new: &Port) -> bool {
         && old.connection != new.connection
 }
 
-fn restarted(old: &Port, expected: &[u8], sent: &Packet) -> Result<String> {
+#[cfg(target_os = "linux")]
+pub(crate) enum Restart {
+    Unmount,
+    Poll,
+}
+
+fn restarted(
+    old: &Port,
+    expected: &[u8],
+    sent: &Packet,
+    #[cfg(target_os = "linux")] restart: &mut dyn FnMut(Restart) -> Result<()>,
+) -> Result<String> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(12) {
-        std::thread::sleep(Duration::from_millis(200));
+        // A failed hot switch can arm an immediate firmware reset. Give
+        // the Linux session a chance to release its old mount right away.
         #[cfg(target_os = "linux")]
-        crate::linux::mount::restore_after_restart(old)?;
+        restart(Restart::Poll)?;
+        std::thread::sleep(Duration::from_millis(200));
         let Some(port) = selected(System.scan()?, old)? else {
             continue;
         };
@@ -180,6 +193,7 @@ pub(crate) fn activate(
     port: &Port,
     previous: &config::Config,
     expected: &[u8],
+    #[cfg(target_os = "linux")] restart: &mut dyn FnMut(Restart) -> Result<()>,
 ) -> Result<Option<String>> {
     // Stock probes keep the manual workflow. No vendor request is sent until
     // the device descriptor identifies this exact firmware release.
@@ -195,13 +209,15 @@ pub(crate) fn activate(
         || channel.read(),
         |packet| {
             check(port, expected)?;
-            #[cfg(unix)]
+            #[cfg(target_os = "macos")]
             if packet[5] == RESTART {
                 crate::platform::unmount_for_restart(port)?;
             }
             #[cfg(target_os = "linux")]
             if packet[5] == HOT {
                 crate::linux::sync_volume(port)?;
+            } else {
+                restart(Restart::Unmount)?;
             }
             channel.send(packet).context("发送生效请求失败。")
         },
@@ -211,7 +227,14 @@ pub(crate) fn activate(
         return Ok(Some("主机已热切换，运行地址一致。请核对无线目标。".into()));
     }
     drop(channel);
-    restarted(port, expected, &sent).map(Some)
+    restarted(
+        port,
+        expected,
+        &sent,
+        #[cfg(target_os = "linux")]
+        restart,
+    )
+    .map(Some)
 }
 
 #[cfg(test)]
