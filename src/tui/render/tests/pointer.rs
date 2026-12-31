@@ -41,67 +41,109 @@ fn locate(renderer: &Renderer, target: Target) -> MouseEvent {
 }
 
 #[test]
-fn dwell_is_stable_across_wrapping_and_yields_to_keys_and_wheel() -> anyhow::Result<()> {
+fn hover_only_repaints_the_clickable_row_and_never_changes_enter() -> anyhow::Result<()> {
     let mut screen = two_hosts()?;
-    screen.view.select_device(1);
-    let profiles = &mut screen.view.state.profiles;
-    *profiles = profiles
-        .iter()
-        .cycle()
-        .take(30)
-        .cloned()
-        .enumerate()
-        .map(|(i, mut p)| {
-            p.index = i + 1;
-            if i % 2 == 1 {
-                p.description = "详细说明".repeat(30);
+    let (tx, rx) = mpsc::sync_channel(1);
+    let size = (80, 24);
+    let now = Instant::now();
+    screen.view.select_device(0);
+    screen.view.state.devices[1].ready = false;
+    let original = frame(&mut screen, size);
+    for target in [
+        Target::Profile(1),
+        Target::Profile(0),
+        Target::Device(1),
+        Target::Device(0),
+    ] {
+        let pos = locate(&original, target);
+        let hit = original.hit(pos);
+        assert_eq!(screen.mouse_event(pos, hit, now, &tx)?, Effect::Redraw);
+        let hovered = frame(&mut screen, size);
+        for (y, (before, after)) in original.previous.iter().zip(&hovered.previous).enumerate() {
+            assert_eq!(after.text, before.text);
+            if y == usize::from(pos.row) {
+                assert!(after.base == HOVER);
+            } else {
+                assert!(after.same_paint(before));
             }
-            p
-        })
-        .collect();
+        }
+        let right = MouseEvent {
+            column: pos.column + 1,
+            ..pos
+        };
+        assert_eq!(
+            screen.mouse_event(right, hovered.hit(right), now + Duration::from_secs(1), &tx)?,
+            Effect::None
+        );
+        assert!(screen.view.action(false).is_err());
+        assert_eq!(screen.view.row(), Some(0));
+        assert_eq!(screen.view.device().unwrap().usb.bus_id, "1-1");
+    }
+    let margin = pointer(Moved, 0, 0);
+    screen.mouse_event(margin, original.hit(margin), now, &tx)?;
+    assert!(screen.mouse.hot.is_none());
+
+    // The keyboard preview and mouse affordance can be on different rows.
+    screen.event(Event::Key(KeyCode::Down.into()), &tx)?;
+    let renderer = frame(&mut screen, size);
+    let pos = locate(&renderer, Target::Profile(2));
+    screen.mouse_event(pos, renderer.hit(pos), now, &tx)?;
+    let hovered = frame(&mut screen, size);
+    let cursor = locate(&hovered, Target::Profile(1));
+    assert!(hovered.previous[usize::from(cursor.row)].base == FOCUS);
+    assert!(hovered.previous[usize::from(pos.row)].base == HOVER);
+    let (d, Action::Set(profile)) = screen.view.action(false)? else {
+        panic!("expected profile")
+    };
+    assert_eq!(d.usb.bus_id, "1-1");
+    assert_eq!(profile.id, "central");
+    screen.event(Event::Key(KeyCode::Home.into()), &tx)?;
+    assert!(screen.mouse.hot.is_none());
+    assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn profile_wheel_moves_the_cursor_even_when_every_row_fits() -> anyhow::Result<()> {
+    let mut screen = two_hosts()?;
     let (tx, rx) = mpsc::sync_channel(1);
     let now = Instant::now();
-    let size = (80, 24);
-    let renderer = frame(&mut screen, size);
-    let pos = locate(&renderer, Target::Profile(1));
-    screen.mouse_event(pos, renderer.hit(pos), now, &tx)?;
-    assert!(!screen.hover(now + Duration::from_millis(149)));
-    assert!(screen.view.preview().is_none());
-    let right = MouseEvent {
-        column: pos.column + 1,
-        ..pos
-    };
-    screen.mouse_event(
-        right,
-        renderer.hit(right),
-        now + Duration::from_millis(149),
-        &tx,
-    )?;
-    assert!(screen.hover(now + Duration::from_millis(150)));
-    assert_eq!(screen.view.row(), Some(1));
-    let renderer = frame(&mut screen, size);
-    assert_eq!(locate(&renderer, Target::Profile(1)), pos);
-    let next = locate(&renderer, Target::Profile(0));
-    screen.mouse_event(next, renderer.hit(next), now, &tx)?;
-    screen.mouse_event(
-        MouseEvent {
-            kind: ScrollDown,
-            ..pos
-        },
-        renderer.hit(pos),
-        now,
-        &tx,
-    )?;
-    assert!(!screen.hover(now + Duration::from_secs(1)));
-    assert_eq!(screen.view.row(), Some(1));
-    let renderer = frame(&mut screen, size);
-    assert_eq!(renderer.hit(pos).target, Some(Target::Profile(2)));
-    screen.mouse_event(pos, renderer.hit(pos), now, &tx)?;
-    screen.event(Event::Key(KeyCode::End.into()), &tx)?;
-    assert!(!screen.hover(now + Duration::from_secs(1)));
-    assert_eq!(screen.view.row(), Some(29));
-    assert!(screen.mouse.profile_top.is_none());
-    assert!(rx.try_recv().is_err());
+    for online in [false, true] {
+        if online {
+            screen.view.select_device(0);
+        } else {
+            // No device selected: the list is still clickable for browsing.
+            assert!(screen.view.device().is_none());
+        }
+        for (direction, row) in [
+            (ScrollDown, 1),
+            (ScrollUp, 0),
+            (ScrollUp, 2),
+            (ScrollDown, 0),
+        ] {
+            let renderer = frame(&mut screen, (80, 24));
+            let pos = locate(&renderer, Target::Profile(2));
+            let hit = renderer.hit(pos);
+            screen.mouse_event(pos, hit, now, &tx)?;
+            assert_eq!(screen.mouse.hot, Some(Target::Profile(2)));
+            screen.mouse_event(
+                MouseEvent {
+                    kind: direction,
+                    ..pos
+                },
+                hit,
+                now,
+                &tx,
+            )?;
+            assert!(screen.mouse.hot.is_none());
+            assert_eq!(screen.view.row(), Some(row));
+            assert_eq!(
+                screen.view.preview(),
+                online.then(|| &screen.view.state.profiles[row])
+            );
+            assert!(rx.try_recv().is_err());
+        }
+    }
     Ok(())
 }
 
@@ -203,61 +245,63 @@ fn only_a_matching_left_click_can_submit_a_change() -> anyhow::Result<()> {
 }
 
 #[test]
-fn device_wheel_keeps_the_selected_host_and_comparison_on_screen() -> anyhow::Result<()> {
+fn device_wheel_cycles_unique_hosts_and_restores_each_preview() -> anyhow::Result<()> {
     let mut screen = two_hosts()?;
-    let devices = &mut screen.view.state.devices;
-    *devices = devices
-        .iter()
-        .cycle()
-        .take(12)
-        .cloned()
-        .enumerate()
-        .map(|(i, mut d)| {
-            d.usb.bus_id = format!("1-{i}");
-            d.port.usb = d.usb.clone();
-            d
-        })
-        .collect();
-    screen.demo = false;
-    screen.view.select_device(5);
     let (tx, rx) = mpsc::sync_channel(1);
-    for (size, direction) in [((80, 24), ScrollDown), ((40, 13), ScrollUp)] {
-        if size == (40, 13) {
-            let port = screen.view.device().unwrap().port.clone();
-            screen.view.finish_write(port, true);
-            assert!(screen.view.needs_replug());
-        }
-        screen.view.select_profile(1);
-        for _ in 0..12 {
-            let renderer = frame(&mut screen, size);
-            let pos = locate(&renderer, Target::Device(5));
-            assert!(renderer.previous[usize::from(pos.row) + 1]
-                .text
-                .contains("375f0497"));
-            screen.mouse_event(
-                MouseEvent {
-                    kind: direction,
-                    ..pos
-                },
-                renderer.hit(pos),
-                Instant::now(),
-                &tx,
-            )?;
-        }
-        let renderer = frame(&mut screen, size);
-        locate(
-            &renderer,
-            Target::Device(if direction == ScrollDown { 11 } else { 0 }),
-        );
-        assert_eq!(screen.view.device().unwrap().usb.bus_id, "1-5");
-        assert_eq!(screen.view.row(), Some(1));
+    let wheel = |screen: &mut Screen, size, kind| -> anyhow::Result<()> {
+        let renderer = frame(screen, size);
+        let host = screen.view.device().map_or(0, |d| {
+            screen
+                .view
+                .state
+                .devices
+                .iter()
+                .position(|v| v.usb == d.usb)
+                .unwrap()
+        });
+        let pos = locate(&renderer, Target::Device(host));
+        let hit = renderer.hit(pos);
+        screen.mouse_event(pos, hit, Instant::now(), &tx)?;
+        screen.mouse_event(MouseEvent { kind, ..pos }, hit, Instant::now(), &tx)?;
+        assert!(screen.mouse.hot.is_none());
+        Ok(())
+    };
+    let wide = (80, 24);
+    wheel(&mut screen, wide, ScrollUp)?;
+    assert_eq!(screen.view.device().unwrap().usb.bus_id, "1-2");
+    screen.view.select_profile(1);
+    wheel(&mut screen, wide, ScrollDown)?;
+    assert_eq!(screen.view.device().unwrap().usb.bus_id, "1-1");
+    assert!(screen.view.preview().is_none());
+    screen.view.select_profile(2);
+
+    let mut duplicate = screen.view.state.devices[0].clone();
+    duplicate.usb.bus_id = "1-3".into();
+    screen
+        .view
+        .state
+        .devices
+        .extend([duplicate.clone(), duplicate]);
+    screen.demo = false;
+    let port = screen.view.device().unwrap().port.clone();
+    screen.view.finish_write(port, true);
+    screen.view.select_profile(2);
+    for (kind, bus, profile) in [(ScrollUp, "1-2", "central"), (ScrollDown, "1-1", "tele")] {
+        wheel(&mut screen, (40, 13), kind)?;
+        assert_eq!(screen.view.device().unwrap().usb.bus_id, bus);
+        assert_eq!(screen.view.preview().unwrap().id, profile);
+        let renderer = frame(&mut screen, (40, 13));
+        assert!(renderer
+            .previous
+            .iter()
+            .any(|line| line.text.starts_with('›') && line.text.contains(bus)));
     }
     assert!(rx.try_recv().is_err());
     Ok(())
 }
 
 #[test]
-fn profile_positions_do_not_depend_on_hovered_content() -> anyhow::Result<()> {
+fn profile_positions_stay_stable_while_the_wheel_changes_previews() -> anyhow::Result<()> {
     let mut screen = two_hosts()?;
     screen.demo = false;
     screen.mouse.enabled = true;
@@ -268,7 +312,6 @@ fn profile_positions_do_not_depend_on_hovered_content() -> anyhow::Result<()> {
             let mut positions = None;
             for i in 0..3 {
                 screen.view.select_profile(i);
-                screen.mouse.profile_top = Some(0);
                 let lines = layout(&screen, "Linux", width, height);
                 assert_eq!(lines.len(), height);
                 assert!(lines.iter().all(|l| l.text.width() <= width));

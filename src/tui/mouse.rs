@@ -8,7 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const DWELL: Duration = Duration::from_millis(150);
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,26 +23,16 @@ pub(super) enum List {
     Profiles,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Window {
-    pub list: List,
-    pub first: usize,
-    pub last_start: usize,
-}
-
 #[derive(Default, Clone, Copy)]
 pub(super) struct Hit {
     pub target: Option<Target>,
-    pub window: Option<Window>,
+    pub list: Option<List>,
 }
 
 #[derive(Default)]
 pub(super) struct Mouse {
     pub enabled: bool,
-    pub hot: Option<KeyCode>,
-    pub device_top: Option<usize>,
-    pub profile_top: Option<usize>,
-    pending: Option<(usize, Instant)>,
+    pub hot: Option<Target>,
     pressed: Option<Target>,
     last_click: Option<(u16, u16, Instant)>,
 }
@@ -57,56 +46,15 @@ impl Mouse {
     }
 
     pub fn cancel(&mut self) {
-        self.pending = None;
         self.pressed = None;
         self.hot = None;
     }
 
-    pub fn recenter(&mut self) {
-        self.device_top = None;
-        self.profile_top = None;
-    }
-
-    pub fn timeout(&self) -> Duration {
-        let poll = Duration::from_millis(50);
-        self.pending.map_or(poll, |(_, due)| {
-            poll.min(due.saturating_duration_since(Instant::now()))
-        })
-    }
-
-    fn moved(&mut self, hit: Hit, now: Instant) -> bool {
-        self.pressed = None;
-        let hot = match hit.target {
+    pub fn hot_key(&self) -> Option<KeyCode> {
+        match self.hot {
             Some(Target::Key(key)) => Some(key),
             _ => None,
-        };
-        if let Some(Target::Profile(row)) = hit.target {
-            // Keep the viewport where the pointer found this row. Horizontal
-            // movement within one profile does not restart the dwell timer.
-            self.profile_top = hit.window.map(|w| w.first);
-            if self.pending.is_none_or(|(i, _)| i != row) {
-                self.pending = Some((row, now + DWELL));
-            }
-        } else {
-            self.pending = None;
         }
-        std::mem::replace(&mut self.hot, hot) != hot
-    }
-
-    fn scroll(&mut self, window: Window, down: bool) -> bool {
-        let next = if down {
-            (window.first + 1).min(window.last_start)
-        } else {
-            window.first.saturating_sub(1)
-        };
-        if next == window.first {
-            return false;
-        }
-        match window.list {
-            List::Devices => self.device_top = Some(next),
-            List::Profiles => self.profile_top = Some(next),
-        }
-        true
     }
 }
 
@@ -118,23 +66,6 @@ pub(super) enum Effect {
 }
 
 impl Screen {
-    pub(super) fn hover(&mut self, now: Instant) -> bool {
-        let Some((row, due)) = self.mouse.pending else {
-            return false;
-        };
-        if now < due {
-            return false;
-        }
-        self.mouse.pending = None;
-        if self.view.row() == Some(row)
-            && (self.view.device().is_none() || self.view.preview().is_some())
-        {
-            return false;
-        }
-        self.view.select_profile(row);
-        true
-    }
-
     pub(super) fn mouse_event(
         &mut self,
         event: MouseEvent,
@@ -161,11 +92,13 @@ impl Screen {
             mouse.cancel();
             return Ok(redraw(highlighted));
         }
-        if event.kind == Moved {
-            return Ok(redraw(mouse.moved(hit, now)));
-        }
-        mouse.pending = None;
         match event.kind {
+            Moved => {
+                // Hover only changes the paint. In particular it cannot arm Enter.
+                mouse.pressed = None;
+                let old = std::mem::replace(&mut mouse.hot, hit.target);
+                return Ok(redraw(old != hit.target));
+            }
             Down(MouseButton::Left) => {
                 // A successful write can insert the three-line replug reminder
                 // under a second click. Guard the position, not just the ID.
@@ -181,18 +114,25 @@ impl Screen {
                     return Ok(Effect::None);
                 };
                 mouse.last_click = Some((event.column, event.row, now));
-                return self.click(target, hit.window, requests);
+                return self.click(target, requests);
             }
             ScrollDown | ScrollUp => {
                 mouse.cancel();
                 let down = event.kind == ScrollDown;
+                let key = if down { KeyCode::Down } else { KeyCode::Up };
                 if let Some(page) = &mut self.paste {
-                    let key = if down { KeyCode::Down } else { KeyCode::Up };
                     page.handle(Event::Key(key.into()), requests)?;
-                    return Ok(Effect::Redraw);
+                } else {
+                    match hit.list {
+                        Some(List::Devices) => {
+                            self.notice = None;
+                            self.view.step_device(down);
+                        }
+                        Some(List::Profiles) => self.key(key, requests)?,
+                        None => return Ok(redraw(highlighted)),
+                    }
                 }
-                let scrolled = hit.window.is_some_and(|w| mouse.scroll(w, down));
-                return Ok(redraw(scrolled || highlighted));
+                return Ok(Effect::Redraw);
             }
             _ => {
                 mouse.cancel();
@@ -202,12 +142,7 @@ impl Screen {
         Ok(Effect::None)
     }
 
-    fn click(
-        &mut self,
-        target: Target,
-        window: Option<Window>,
-        requests: &SyncSender<Request>,
-    ) -> Result<Effect> {
+    fn click(&mut self, target: Target, requests: &SyncSender<Request>) -> Result<Effect> {
         self.mouse.hot = None;
         match target {
             // Buttons share the keyboard dispatcher, including the import
@@ -221,13 +156,10 @@ impl Screen {
             Target::Device(row) => {
                 self.view.select_device(row);
                 self.notice = None;
-                self.mouse.recenter();
             }
             Target::Profile(row) => {
-                // A click may precede the hover deadline, or the terminal may
-                // not report motion at all. Always use the clicked row.
+                // The clicked row can differ from the keyboard or wheel selection.
                 self.view.select_profile(row);
-                self.mouse.profile_top = window.map(|w| w.first);
                 if self.view.device().is_some() {
                     self.key(KeyCode::Enter, requests)?;
                 }

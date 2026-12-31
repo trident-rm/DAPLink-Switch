@@ -127,17 +127,28 @@ impl View {
         }
     }
 
-    pub fn navigate(&mut self, key: KeyCode) {
+    pub fn step_device(&mut self, forward: bool) {
         let devices = &self.state.devices;
-        if key == KeyCode::Tab && !devices.is_empty() {
-            let start = devices
-                .iter()
-                .position(|d| Some(&d.usb) == self.selected.as_ref())
-                .map_or(0, |i| i + 1);
-            self.selected = (0..devices.len())
-                .map(|i| &devices[(start + i) % devices.len()].usb)
-                .find(|usb| self.state.device(Some(usb)).is_some())
-                .cloned();
+        let start = devices
+            .iter()
+            .position(|d| Some(&d.usb) == self.selected.as_ref())
+            .map_or(0, |i| i + usize::from(forward));
+        let (before, after) = devices.split_at(start);
+        let mut choices = after
+            .iter()
+            .chain(before)
+            .filter(|d| self.state.device(Some(&d.usb)).is_some());
+        let next = if forward {
+            choices.next()
+        } else {
+            choices.next_back()
+        };
+        self.selected = next.map(|d| d.usb.clone());
+    }
+
+    pub fn navigate(&mut self, key: KeyCode) {
+        if key == KeyCode::Tab {
+            self.step_device(true);
             return;
         }
         let n = self.state.profiles.len();

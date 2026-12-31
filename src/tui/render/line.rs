@@ -1,6 +1,6 @@
 //! Layout works in display columns. Only the final paint pass emits terminal escapes.
 use crate::cli::clean;
-use crate::tui::mouse::{Target, Window};
+use crate::tui::mouse::{List, Target};
 use crossterm::{
     queue,
     style::{Color, Colors, Print, SetColors},
@@ -53,13 +53,14 @@ pub(super) const PLAIN: Paint = Paint(White, Navy);
 pub(super) const DIM: Paint = Paint(Muted, Navy);
 pub(super) const BAR: Paint = Paint(White, Panel);
 pub(super) const FOCUS: Paint = Paint(Navy, Cyan);
+pub(super) const HOVER: Paint = Paint(Navy, Mint);
 
 pub(super) struct Line {
     pub text: String,
     pub base: Paint,
     // Mouse coordinates are terminal columns. Paint accents below use bytes.
     pub targets: Vec<(Range<usize>, Target)>,
-    pub window: Option<Window>,
+    pub list: Option<List>,
     accents: Vec<(Range<usize>, Paint)>,
 }
 
@@ -79,7 +80,7 @@ impl Line {
             text: clean(text),
             base,
             targets: Vec::new(),
-            window: None,
+            list: None,
             accents: Vec::new(),
         }
     }

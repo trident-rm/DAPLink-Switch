@@ -1,4 +1,4 @@
-use super::line::{wrap, Ink::*, Line, Paint, BAR, FOCUS, PLAIN};
+use super::line::{wrap, Ink::*, Line, Paint, BAR, FOCUS, HOVER, PLAIN};
 use crate::tui::{
     mouse::Target,
     paste::{Page, Stage},
@@ -73,15 +73,7 @@ pub(super) fn paste_layout(
     let button = |line: &mut Line, text: &str, code: KeyCode| {
         let x = line.text.width();
         line.targets.push((x..x + text.width(), Target::Key(code)));
-        line.at(
-            x,
-            text,
-            if hot == Some(code) {
-                Paint(Navy, Mint)
-            } else {
-                FOCUS
-            },
-        );
+        line.at(x, text, if hot == Some(code) { HOVER } else { FOCUS });
     };
     let mut status = Line::new(&format!(" {status}"), Paint(Cyan, Teal));
     match &page.stage {
@@ -104,7 +96,7 @@ pub(super) fn paste_layout(
             15,
             &format!("↑↓ 滚动  {}/{}", page.scroll + 1, overflow + 1),
             if matches!(hot, Some(KeyCode::Up | KeyCode::Down)) {
-                Paint(Navy, Mint)
+                HOVER
             } else {
                 BAR
             },

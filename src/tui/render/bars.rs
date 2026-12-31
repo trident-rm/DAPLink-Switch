@@ -1,5 +1,5 @@
 use super::{
-    line::{clip, wrap, Ink, Ink::*, Line, Paint, BAR, FOCUS},
+    line::{clip, wrap, Ink, Ink::*, Line, Paint, BAR, FOCUS, HOVER},
     Screen,
 };
 use crate::tui::mouse::Target;
@@ -101,6 +101,7 @@ pub(super) fn next_key(screen: &Screen) -> &'static str {
 
 pub(super) fn shortcuts(screen: &Screen, width: usize) -> Vec<Line> {
     let hot = next_key(screen);
+    let pointer = screen.mouse.hot_key();
     let d = screen.view.device();
     let undo = d.is_some_and(|d| d.ready && d.undo.address.is_some());
     let mut keys = vec![
@@ -144,12 +145,12 @@ pub(super) fn shortcuts(screen: &Screen, width: usize) -> Vec<Line> {
             let mut line = Line::new("", BAR);
             for &(key, label, code, enabled) in group {
                 let disabled = screen.writing || (screen.reading && key != "Q") || !enabled;
-                let hovered = screen.mouse.hot == Some(code)
-                    || (code == KeyCode::Down && screen.mouse.hot == Some(KeyCode::Up));
+                let hovered = pointer == Some(code)
+                    || (code == KeyCode::Down && pointer == Some(KeyCode::Up));
                 let style = if disabled {
                     Paint(Muted, Navy)
                 } else if hovered {
-                    Paint(Navy, Mint)
+                    HOVER
                 } else if hot == key {
                     FOCUS
                 } else {

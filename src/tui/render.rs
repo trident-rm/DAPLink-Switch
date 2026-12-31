@@ -3,7 +3,7 @@ mod import;
 mod line;
 
 use super::{
-    mouse::{Hit, List, Target, Window},
+    mouse::{Hit, List, Target},
     Screen,
 };
 use crate::{engine::Device, profiles::Profile};
@@ -15,7 +15,7 @@ use crossterm::{
     terminal::{self, Clear, ClearType},
 };
 use import::paste_layout;
-use line::{clip, wrap, Ink::*, Line, Paint, DIM, FOCUS, PLAIN};
+use line::{clip, wrap, Ink::*, Line, Paint, DIM, FOCUS, HOVER, PLAIN};
 use std::io::{self, Write};
 use unicode_width::UnicodeWidthStr;
 
@@ -62,12 +62,9 @@ impl Columns {
         line
     }
 
-    fn host(&self, d: &Device, active: bool, profiles: &[Profile]) -> Line {
-        let mut line = if active {
-            Line::new("›", PLAIN)
-        } else {
-            Line::default()
-        };
+    fn host(&self, d: &Device, active: bool, profiles: &[Profile], hovered: bool) -> Line {
+        let base = if hovered { HOVER } else { PLAIN };
+        let mut line = Line::new(if active { "›" } else { "" }, base);
         let bus = if d.usb.bus_id.is_empty() {
             "?"
         } else {
@@ -81,12 +78,24 @@ impl Columns {
         line.at(
             2,
             &clip(&bus, self.role - 3),
-            if active { Paint(Cyan, Navy) } else { PLAIN },
+            if active && !hovered {
+                Paint(Cyan, Navy)
+            } else {
+                base
+            },
         );
         if !d.ready {
             line.at(self.role - 1, " 锁定 ", Paint(Navy, Amber));
         } else if active {
-            line.at(self.role - 1, " 当前 ", Paint(Navy, Mint));
+            line.at(
+                self.role - 1,
+                " 当前 ",
+                if hovered {
+                    Paint(Mint, Navy)
+                } else {
+                    Paint(Navy, Mint)
+                },
+            );
         }
         let name = match &d.profile_matches[..] {
             [] => "未匹配".to_owned(),
@@ -96,8 +105,12 @@ impl Columns {
                 .map_or_else(|| one.id.clone(), |p| p.name.clone()),
             many => format!("匹配 {} 项", many.len()),
         };
-        line.at(self.name, &clip(&name, self.address - self.name - 1), PLAIN);
-        let values = if active { Paint(Mint, Navy) } else { PLAIN };
+        line.at(self.name, &clip(&name, self.address - self.name - 1), base);
+        let values = if active && !hovered {
+            Paint(Mint, Navy)
+        } else {
+            base
+        };
         line.at(
             self.address,
             if d.address.is_empty() {
@@ -155,7 +168,7 @@ impl Columns {
             let hint = if !d.ready {
                 "暂不可写，仅供浏览"
             } else if screen.mouse.enabled {
-                "悬停或按 ↑↓ 预览"
+                "滚轮或按 ↑↓ 预览"
             } else {
                 "用 ↑↓ 选择配置"
             };
@@ -168,17 +181,20 @@ impl Columns {
         line
     }
 
-    fn profile(&self, p: &Profile, cursor: bool, current: bool) -> Line {
-        let mut line = if cursor {
-            Line::new("›", FOCUS)
+    fn profile(&self, p: &Profile, cursor: bool, current: bool, hovered: bool) -> Line {
+        let base = if hovered {
+            HOVER
+        } else if cursor {
+            FOCUS
         } else {
-            Line::default()
+            PLAIN
         };
+        let mut line = Line::new(if cursor { "›" } else { "" }, base);
         line.at(2, &clip(&p.name, self.name - 3), line.base);
         line.at(
             self.name,
             p.source.label(),
-            if cursor { FOCUS } else { DIM },
+            if cursor || hovered { base } else { DIM },
         );
         line.at(self.address, &p.address, line.base);
         line.at(self.rate, &p.rate, line.base);
@@ -186,7 +202,7 @@ impl Columns {
             line.at(
                 self.marker,
                 "当前",
-                if cursor {
+                if cursor && !hovered {
                     Paint(Navy, Mint)
                 } else {
                     Paint(Mint, Navy)
@@ -260,7 +276,7 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
         .filter(|_| !screen.writing && !screen.reading && v.needs_replug())
         .map(|d| bars::replug(d, width));
 
-    // Leave a scrollable host row beside the pinned host. In the smallest
+    // Leave a second host row beside the selected host. In the smallest
     // window with a replug reminder this takes the banner's last free line.
     let interactive = screen.mouse.enabled && !screen.reading && !screen.writing;
     let pin_host = interactive && selected.is_some() && devices.len() > 1;
@@ -270,8 +286,7 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     let hide_banner = pin_host && body == 3 && !screen.demo;
     let body = body + usize::from(hide_banner);
     let (notes, note_rows) = bars::messages(screen, width, (body - 3).clamp(1, 6));
-    // A hover must never move another profile under the pointer. Reserve the
-    // same number of rows across previews, including wrapped descriptions.
+    // Keep the wheel over the same list as preview descriptions wrap.
     let limit = (body - note_rows - 2)
         .saturating_sub(usize::from(pin_host))
         .min(3);
@@ -331,31 +346,27 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     let device_heading = lines.len();
     lines.push(heading);
     space(&mut lines, 6);
-    let last_start = devices.len().saturating_sub(slots);
-    let start = screen.mouse.device_top.map_or_else(
-        || first(devices.len(), active, slots),
-        |i| i.min(last_start),
-    );
+    let start = first(devices.len(), active, slots);
     if devices.is_empty() {
         lines.push(Line::new(
             "  未检测到 Horco V208 烧录器主机",
             Paint(Amber, Navy),
         ));
     }
-    for slot in start..(start + slots).min(devices.len()) {
-        if slot > start && stride == 2 {
+    for (i, d) in devices.iter().enumerate().skip(start).take(slots) {
+        if i > start && stride == 2 {
             lines.push(Line::default());
         }
-        // Pin the selected host and its comparison at the edge if the wheel
-        // would otherwise scroll them out of sight.
-        let i = match active {
-            Some(i) if i.clamp(start, start + slots - 1) == slot => i,
-            _ => slot,
-        };
-        let d = &devices[i];
-        let mut line = cols.host(d, Some(i) == active, profiles);
-        if interactive && v.state.device(Some(&d.usb)).is_some() {
-            line.targets.push((0..width, Target::Device(i)));
+        let target = Target::Device(i);
+        let clickable = interactive && v.state.device(Some(&d.usb)).is_some();
+        let mut line = cols.host(
+            d,
+            Some(i) == active,
+            profiles,
+            clickable && screen.mouse.hot == Some(target),
+        );
+        if clickable {
+            line.targets.push((0..width, target));
         }
         lines.push(line);
         if Some(i) == active && show_target {
@@ -365,13 +376,9 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     space(&mut lines, 8);
     let usb = device_detail(screen, &cols);
     lines.push(Line::new(&format!("  {}", clip(&usb, width - 2)), DIM));
-    if interactive && last_start > 0 && (slots > 1 || active.is_none()) {
+    if interactive && devices.len() > 1 {
         for line in &mut lines[device_heading..] {
-            line.window = Some(Window {
-                list: List::Devices,
-                first: start,
-                last_start,
-            });
+            line.list = Some(List::Devices);
         }
     }
     if let Some(reminder) = reminder {
@@ -398,31 +405,29 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     if profiles.is_empty() {
         lines.push(Line::new("  暂无可用的 profile", DIM));
     }
-    let last_start = count.saturating_sub(visible);
-    let start = screen
-        .mouse
-        .profile_top
-        .map_or_else(|| first(count, row, visible), |i| i.min(last_start));
+    let start = first(count, row, visible);
     for (i, p) in profiles.iter().enumerate().skip(start).take(visible) {
         if i > start && stride == 2 {
             lines.push(Line::default());
         }
         let current = selected.is_some_and(|d| d.matches(p));
-        let mut line = cols.profile(p, Some(i) == row, current);
+        let target = Target::Profile(i);
+        let mut line = cols.profile(
+            p,
+            Some(i) == row,
+            current,
+            interactive && screen.mouse.hot == Some(target),
+        );
         if interactive {
-            line.targets.push((0..width, Target::Profile(i)));
+            line.targets.push((0..width, target));
         }
         lines.push(line);
     }
     space(&mut lines, 4);
     lines.extend(details.iter().map(|s| Line::new(&format!("  {s}"), DIM)));
-    if interactive {
+    if interactive && count > 0 {
         for line in &mut lines[profile_heading..] {
-            line.window = Some(Window {
-                list: List::Profiles,
-                first: start,
-                last_start,
-            });
+            line.list = Some(List::Profiles);
         }
     }
     space(&mut lines, 2);
@@ -481,7 +486,7 @@ impl Renderer {
                 .iter()
                 .find(|(range, _)| range.contains(&x))
                 .map(|(_, target)| *target),
-            window: line.window,
+            list: line.list,
         }
     }
 
@@ -499,7 +504,7 @@ impl Renderer {
             };
             vec![Line::new(&clip(msg, width), Paint(Amber, Navy))]
         } else if let Some(page) = &mut screen.paste {
-            paste_layout(page, screen.demo, width, rows, screen.mouse.hot)
+            paste_layout(page, screen.demo, width, rows, screen.mouse.hot_key())
         } else {
             layout(screen, label, width, rows)
         }
@@ -517,7 +522,6 @@ impl Renderer {
         // Otherwise erase only changed lines, including any newly empty ones.
         if self.size != size {
             screen.mouse.cancel();
-            screen.mouse.recenter();
             if self.depth > 0 {
                 queue!(out, SetBackgroundColor(Navy.color(self.depth)))?;
             }

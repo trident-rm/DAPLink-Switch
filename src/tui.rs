@@ -103,7 +103,6 @@ impl Screen {
             return false;
         }
         self.mouse.cancel();
-        self.mouse.recenter();
         self.view.update(update.state);
         self.notice = update.result.map(|result| {
             self.writing = false;
@@ -199,18 +198,7 @@ impl Screen {
                     },
                 }
             }
-            _ => {
-                match code {
-                    KeyCode::Tab => self.mouse.recenter(),
-                    KeyCode::Home
-                    | KeyCode::End
-                    | KeyCode::Up
-                    | KeyCode::Down
-                    | KeyCode::Char('j' | 'k') => self.mouse.profile_top = None,
-                    _ => {}
-                }
-                self.view.navigate(code);
-            }
+            _ => self.view.navigate(code),
         }
         Ok(())
     }
@@ -258,13 +246,12 @@ fn interact(
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => bail!("检测任务已停止。"),
         }
-        dirty |= screen.hover(Instant::now());
         // Coalesce redraws when the terminal delivers a whole paste as keys.
         if dirty && (screen.paste.is_none() || !event::poll(Duration::ZERO)?) {
             renderer.draw(&mut screen, host.label())?;
             dirty = false;
         }
-        if !event::poll(screen.mouse.timeout())? {
+        if !event::poll(Duration::from_millis(50))? {
             continue;
         }
         match event::read()? {

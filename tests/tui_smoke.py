@@ -57,7 +57,7 @@ def terminal(exe: Path, *args: str, quit_key: bytes = b"q"):
 
 
 def mouse(x: int, y: int, button: int = 0) -> bytes:
-    # Terminal SGR coordinates are one-based. Button 35 reports motion.
+    # SGR uses one-based coordinates, 35 for motion, 64/65 for wheel up/down.
     return f"\x1b[<{button};{x};{y}M".encode()
 
 
@@ -85,13 +85,19 @@ def main(exe: Path) -> None:
     with terminal(exe, "--demo-multi", "tui", quit_key=click(84, 24)) as expect:
         expect("烧录器主机 共 2 台")
         expect("Bus 1-2 当前 未匹配", click(10, 7))
-        expect("目标 Central 375f0497", mouse(20, 16, 35))
+        expect("目标 Trident 1af12ab4", mouse(20, 16, 65))
+        expect("目标 Central 375f0497", mouse(20, 16, 65))
+        expect("Bus 1-1 当前 Trident", mouse(10, 5, 64))
+        expect("目标 Central 375f0497", mouse(10, 5, 65))
         # A click without any intervening motion applies the clicked row.
         expect("已写入并校验 1af12ab7 2M，模式 master", click(20, 18))
         expect("已写入并校验 1af12ab4 500K，模式 usb", click(30, 24))
         expect("等待粘贴", click(63, 24))
         expect("Bus 1-2 当前 未匹配", click(5, 24))
-        expect("目标 Trident 1af12ab4", mouse(25, 14, 35))
+        expect("目标 Trident 1af12ab4", mouse(25, 14, 65))
+        # Even after a long hover, Enter must apply the wheel selection.
+        expect("Tele 共享 1af12ab7", mouse(20, 18, 35))
+        time.sleep(0.25)
         expect("已写入并校验 1af12ab4 2M，模式 master", b"\r")
 
     with terminal(exe, "--demo", "--no-mouse") as expect:
