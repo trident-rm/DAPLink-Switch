@@ -167,6 +167,26 @@ fn select_whole_disk_or_unique_partition_by_usb_serial() -> Result<()> {
 }
 
 #[test]
+fn only_a_fresh_mount_of_the_expected_connection_returns_its_identity() -> Result<()> {
+    let f = Fixture::new()?;
+    let v = f.volumes();
+    let all = Filter::default();
+    let disk = f.select(&all)?;
+    let mut replaced = disk.clone();
+    replaced.connection = Some("earlier".into());
+    assert!(v
+        .apply(MOUNT, &all, UID, Some(&replaced), |_, _, _| {
+            panic!("device changed between discovery and mounting")
+        })
+        .is_err());
+    let (_, mounted) = v.apply(MOUNT, &all, UID, Some(&disk), |_, _, root| f.mounted(root))?;
+    assert_eq!(mounted.as_ref(), v.table()?.first());
+    let (_, reused) = v.apply(MOUNT, &all, UID, Some(&disk), |_, _, _| panic!("reuse"))?;
+    assert!(reused.is_none());
+    Ok(())
+}
+
+#[test]
 fn mount_reuse_and_unmount_only_the_dedicated_volume() -> Result<()> {
     let f = Fixture::new()?;
     let v = f.volumes();

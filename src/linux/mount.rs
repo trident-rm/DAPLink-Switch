@@ -1,4 +1,4 @@
-//! Explicit Linux volume management. Discovery and status never invoke sudo.
+//! Linux volume management. Discovery and status never invoke sudo.
 mod record;
 
 use super::{block, device_number, Block, Mount, MOUNTINFO, SYS_BLOCK};
@@ -95,6 +95,15 @@ struct Volumes<'a> {
 }
 
 impl Volumes<'_> {
+    fn system(home: &Path) -> Self {
+        Self {
+            sys: Path::new(SYS_BLOCK),
+            table: Path::new(MOUNTINFO),
+            run: Path::new("/run"),
+            records: home.join("mounts"),
+        }
+    }
+
     fn table(&self) -> Result<Vec<Mount>> {
         let table = fs::read(self.table).context("无法读取 Linux 挂载信息。")?;
         table
@@ -223,10 +232,30 @@ impl Volumes<'_> {
         request: Request,
         filter: &Filter,
         uid: u32,
-        mut run: impl FnMut(Action, Option<&Block>, &Path) -> Result<()>,
+        run: impl FnMut(Action, Option<&Block>, &Path) -> Result<()>,
     ) -> Result<Outcome> {
+        self.apply(request, filter, uid, None, run)
+            .map(|(out, _)| out)
+    }
+
+    // Only a new mount returns an identity. A caller that manages its own
+    // mounts must never adopt a volume it merely found at the same path.
+    fn apply(
+        &self,
+        request: Request,
+        filter: &Filter,
+        uid: u32,
+        expected: Option<&Block>,
+        mut run: impl FnMut(Action, Option<&Block>, &Path) -> Result<()>,
+    ) -> Result<(Outcome, Option<Mount>)> {
         let select = || self.target(request, filter, uid);
         let target = select()?;
+        if let Some(expected) = expected {
+            ensure!(
+                target.disk.as_ref() == Some(expected),
+                "待挂载设备已变化，请重新检测。"
+            );
+        }
         let Target {
             usb,
             disk,
@@ -259,10 +288,10 @@ impl Volumes<'_> {
                     m.root.display()
                 );
                 self.verify(b, m).with_context(check_path)?;
-                return Ok(Outcome::note(format!(
-                    "{usb} 已挂载到 {}。",
-                    m.root.display()
-                )));
+                return Ok((
+                    Outcome::note(format!("{usb} 已挂载到 {}。", m.root.display())),
+                    None,
+                ));
             }
             ensure!(
                 m.root == *root,
@@ -295,16 +324,19 @@ impl Volumes<'_> {
                 format!("已清理 {usb} 的残留挂载 {}。", root.display())
             };
             if request == Request::Unmount {
-                return Ok(Outcome {
-                    changed: true,
-                    message: cleaned,
-                    ..Default::default()
-                });
+                return Ok((
+                    Outcome {
+                        changed: true,
+                        message: cleaned,
+                        ..Default::default()
+                    },
+                    None,
+                ));
             }
         }
         ensure!(request != Request::Unmount, "{usb} 尚未挂载。");
         let disk = disk.as_ref().context(NO_DISK)?;
-        select()
+        let mounted = select()
             .and_then(|next| {
                 ensure!(
                     next.disk.as_ref() == Some(disk) && next.current.is_none(),
@@ -313,11 +345,14 @@ impl Volumes<'_> {
                 self.attach(disk, root, uid, &mut run)
             })
             .with_context(|| format!("{cleaned}未能完成挂载 {}。", root.display()))?;
-        Ok(Outcome {
-            changed: true,
-            message: format!("{cleaned}已将 {usb} 挂载到 {}。", root.display()),
-            ..Default::default()
-        })
+        Ok((
+            Outcome {
+                changed: true,
+                message: format!("{cleaned}已将 {usb} 挂载到 {}。", root.display()),
+                ..Default::default()
+            },
+            Some(mounted),
+        ))
     }
 
     fn attach(
@@ -326,7 +361,7 @@ impl Volumes<'_> {
         root: &Path,
         uid: u32,
         run: &mut impl FnMut(Action, Option<&Block>, &Path) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Mount> {
         run(Action::Mount, Some(disk), root)?;
         let mounted = Self::lookup(self.table()?, Some(disk.dev), root)
             .with_context(|| format!("挂载后无法确认 {}，请手动核对。", root.display()))?
@@ -349,7 +384,7 @@ impl Volumes<'_> {
                 ),
             }
         }
-        Ok(())
+        Ok(mounted)
     }
 
     fn detach(
@@ -420,24 +455,23 @@ fn command(device: Option<&Path>, root: &Path, uid: u32, gid: u32, interactive: 
     cmd
 }
 
-pub fn change(home: &Path, filter: &Filter, json: bool, request: Request) -> Result<Outcome> {
-    let _lock = files::session_lock(home)?;
-    let volumes = Volumes {
-        sys: Path::new(SYS_BLOCK),
-        table: Path::new(MOUNTINFO),
-        run: Path::new("/run"),
-        records: home.join("mounts"),
-    };
+fn ids() -> (u32, u32) {
     // SAFETY: these calls only return the calling user's numeric IDs.
-    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    let interactive = !json
-        && io::stdin().is_terminal()
-        && io::stdout().is_terminal()
-        && io::stderr().is_terminal();
-    volumes.change(request, filter, uid, |op, disk, root| {
+    unsafe { (libc::getuid(), libc::getgid()) }
+}
+
+impl Volumes<'_> {
+    fn execute(
+        &self,
+        op: Action,
+        disk: Option<&Block>,
+        root: &Path,
+        interactive: bool,
+    ) -> Result<()> {
+        let (uid, gid) = ids();
         let device = if let Some(disk) = disk {
             ensure!(
-                block(volumes.sys, disk.dev).as_ref() == Some(disk),
+                block(self.sys, disk.dev).as_ref() == Some(disk),
                 "设备已变化，请重新检测。"
             );
             Some(source(disk)?)
@@ -478,6 +512,18 @@ pub fn change(home: &Path, filter: &Filter, json: bool, request: Request) -> Res
             String::from_utf8_lossy(&out.stderr).trim()
         );
         Ok(())
+    }
+}
+
+pub fn change(home: &Path, filter: &Filter, json: bool, request: Request) -> Result<Outcome> {
+    let _lock = files::session_lock(home)?;
+    let volumes = Volumes::system(home);
+    let interactive = !json
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && io::stderr().is_terminal();
+    volumes.change(request, filter, ids().0, |op, disk, root| {
+        volumes.execute(op, disk, root, interactive)
     })
 }
 
