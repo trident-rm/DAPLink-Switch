@@ -3,8 +3,8 @@ use super::*;
 use crate::engine::Demo;
 use std::os::unix::fs::symlink;
 
-const SN: &str = "0123ABCD";
-const UID: u32 = 1000;
+pub(super) const SN: &str = "0123ABCD";
+pub(super) const UID: u32 = 1000;
 const MOUNT: Request = Request::Mount {
     no_auto_unmount: false,
 };
@@ -12,15 +12,15 @@ const NO_CLEANUP: Request = Request::Mount {
     no_auto_unmount: true,
 };
 
-struct Fixture {
-    tmp: tempfile::TempDir,
-    sys: PathBuf,
-    table: PathBuf,
-    dev: u64,
+pub(super) struct Fixture {
+    pub(super) tmp: tempfile::TempDir,
+    pub(super) sys: PathBuf,
+    pub(super) table: PathBuf,
+    pub(super) dev: u64,
 }
 
 impl Fixture {
-    fn new() -> Result<Self> {
+    pub(super) fn new() -> Result<Self> {
         let tmp = tempfile::tempdir()?;
         let sys = tmp.path().join("sys");
         let table = tmp.path().join("mountinfo");
@@ -37,7 +37,7 @@ impl Fixture {
         Ok(f)
     }
 
-    fn add(&self, usb: &str, node: &str, dev: u64, serial: &str) -> Result<()> {
+    pub(super) fn add(&self, usb: &str, node: &str, dev: u64, serial: &str) -> Result<()> {
         let parent = self.tmp.path().join(usb);
         let path = parent.join("host/block").join(node);
         fs::create_dir_all(&path)?;
@@ -48,14 +48,14 @@ impl Fixture {
         Ok(())
     }
 
-    fn select(&self, filter: &Filter) -> Result<Block> {
+    pub(super) fn select(&self, filter: &Filter) -> Result<Block> {
         self.volumes()
             .target(MOUNT, filter, UID)?
             .disk
             .context(NO_DISK)
     }
 
-    fn volumes(&self) -> Volumes<'_> {
+    pub(super) fn volumes(&self) -> Volumes<'_> {
         Volumes {
             sys: &self.sys,
             table: &self.table,
@@ -64,13 +64,13 @@ impl Fixture {
         }
     }
 
-    fn managed(&self) -> PathBuf {
+    pub(super) fn managed(&self) -> PathBuf {
         self.tmp
             .path()
             .join("daplink-switch-1000-FAED-4873-0123ABCD-1-1")
     }
 
-    fn mounted(&self, root: &Path) -> Result<()> {
+    pub(super) fn mounted(&self, root: &Path) -> Result<()> {
         let demo = Demo::create(self.tmp.path())?;
         fs::rename(demo.0, root)?;
         fs::write(
@@ -86,7 +86,7 @@ impl Fixture {
 
     // Simulate a previous connection on the same bus, whose device 8:64
     // has since disappeared. Keep the new connection available for mount.
-    fn stale(&self, registered: bool) -> Result<()> {
+    pub(super) fn stale(&self, registered: bool) -> Result<()> {
         let v = self.volumes();
         let mut old = self.select(&Filter::default())?;
         old.dev = device_number("8:64").unwrap();
@@ -116,7 +116,7 @@ impl Fixture {
     }
 }
 
-fn serial(sn: &str) -> Filter {
+pub(super) fn serial(sn: &str) -> Filter {
     Filter {
         serial: Some(sn.into()),
         ..Filter::default()
@@ -140,7 +140,7 @@ fn same_serial_different_ports_have_separate_mounts() -> Result<()> {
     Ok(())
 }
 
-fn key(dev: u64) -> String {
+pub(super) fn key(dev: u64) -> String {
     format!("{}:{}", libc::major(dev), libc::minor(dev))
 }
 

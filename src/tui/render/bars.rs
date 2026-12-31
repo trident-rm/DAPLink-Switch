@@ -50,11 +50,14 @@ pub(super) fn replug(device: &Device, width: usize) -> [Line; 3] {
             "重新上电后配置才会生效，请核对目标板！",
         )
     } else {
-        let eject = if cfg!(target_os = "macos") {
-            "请先弹出配置盘"
-        } else {
-            "请先卸载配置盘"
+        #[cfg(target_os = "linux")]
+        let eject = match device.mount {
+            crate::engine::MountStatus::UnmountOnExit => "按 Q 退出，等待自动卸载成功",
+            crate::engine::MountStatus::Existing => "请先用原工具卸载配置盘",
+            crate::engine::MountStatus::Manual => "请先卸载配置盘",
         };
+        #[cfg(not(target_os = "linux"))]
+        let eject = "请先弹出配置盘";
         (eject, "手动重新插拔后，配置才会生效！")
     };
     [title.as_str(), action, effect].map(|text| {

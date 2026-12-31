@@ -104,7 +104,7 @@ fn block(sys: &Path, dev: u64) -> Option<Block> {
     })
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Mount {
     id: u64,
     dev: u64,

@@ -1,4 +1,6 @@
 //! The terminal owns the visible selection. The worker never picks a target.
+#[cfg(target_os = "linux")]
+mod authorize;
 mod paste;
 mod render;
 mod view;
@@ -17,6 +19,8 @@ use crossterm::{
     style::ResetColor,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     io::{self, IsTerminal},
     path::PathBuf,
@@ -24,7 +28,7 @@ use std::{
     time::Duration,
 };
 use view::View;
-use worker::{Request, Update};
+use worker::{Message, Request, Update};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -175,17 +179,33 @@ fn interact(
     terminal: Terminal,
     host: &dyn Host,
     requests: SyncSender<Request>,
-    updates: Receiver<Update>,
+    updates: Receiver<Message>,
 ) -> Result<u8> {
     let mut screen = Screen {
         demo: host.is_demo(),
         ..Screen::default()
     };
     let mut renderer = render::Renderer::new(terminal.colors);
+    #[cfg(target_os = "linux")]
+    let mut terminal = terminal;
     let mut dirty = false;
     loop {
         match updates.try_recv() {
-            Ok(update) => dirty |= screen.receive(update),
+            Ok(Message::Update(update)) => dirty |= screen.receive(*update),
+            #[cfg(target_os = "linux")]
+            Ok(Message::Authorize(reply)) => {
+                // Never route a paste into a password prompt.
+                if screen.paste.is_some() {
+                    let _ = reply.send(Err(anyhow::anyhow!("请退出导入页后按 R 授权。")));
+                    continue;
+                }
+                drop(terminal);
+                let result = authorize::sudo();
+                terminal = Terminal::enter()?;
+                renderer = render::Renderer::new(terminal.colors);
+                dirty = true;
+                let _ = reply.send(result);
+            }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => bail!("检测任务已停止。"),
         }
@@ -205,11 +225,24 @@ fn interact(
     Ok(0)
 }
 
-pub fn run(home: PathBuf, host: &(dyn Host + Sync), filter: &Filter) -> Result<u8> {
+pub fn run(
+    home: PathBuf,
+    host: &(dyn Host + Sync),
+    filter: &Filter,
+    #[cfg(target_os = "linux")] auto_mount: bool,
+) -> Result<u8> {
     let terminal = Terminal::enter()?;
-    std::thread::scope(|scope| {
+    #[cfg(target_os = "linux")]
+    let closing = AtomicBool::new(false);
+    #[cfg(target_os = "linux")]
+    let mut session = (auto_mount && !host.is_demo())
+        .then(|| crate::linux::mount::Session::new(&home, filter, &closing));
+    let result = std::thread::scope(|scope| {
         let (send, requests) = mpsc::sync_channel(1);
         let (publish, updates) = mpsc::sync_channel(1);
+        #[cfg(target_os = "linux")]
+        let mounts = session.as_mut();
+        let home = home.clone();
         scope.spawn(move || {
             worker::run(
                 Engine { home, host },
@@ -217,10 +250,21 @@ pub fn run(home: PathBuf, host: &(dyn Host + Sync), filter: &Filter) -> Result<u
                 requests,
                 publish,
                 REFRESH_INTERVAL,
+                #[cfg(target_os = "linux")]
+                mounts,
             )
         });
-        interact(terminal, host, send, updates)
-    })
+        let result = interact(terminal, host, send, updates);
+        #[cfg(target_os = "linux")]
+        closing.store(true, Ordering::Relaxed);
+        result
+    });
+    // The terminal has been restored and any in-flight operation has finished.
+    #[cfg(target_os = "linux")]
+    if let Some(session) = session {
+        session.close(authorize::sudo)?;
+    }
+    result
 }
 
 #[cfg(test)]

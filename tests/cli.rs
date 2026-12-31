@@ -68,6 +68,9 @@ fn help_matches_each_command() {
     assert!(set.contains("master") && set.contains("usb") && set.contains("slave"));
     let tui = help(&["tui", "--help"]);
     assert!(tui.contains("烧录器主机") && tui.contains("只有一台时自动选中"));
+    assert_eq!(tui.contains("--no-auto-mount"), cfg!(target_os = "linux"));
+    assert_eq!(root.contains("--no-auto-mount"), cfg!(target_os = "linux"));
+    assert!(!set.contains("--no-auto-mount"));
     assert!(help(&["help", "undo"]).contains("--expect"));
     assert!(!help(&["status", "-h"]).contains("--expect"));
     assert!(!help(&["tui", "-h"]).contains("--json"));

@@ -275,13 +275,22 @@ fn worker_refreshes_without_input_then_processes_explicit_writes() -> Result<()>
                 requests,
                 publish,
                 Duration::from_millis(20),
+                #[cfg(target_os = "linux")]
+                None,
             )
         });
         // Drop both endpoints before the scoped join, including on failure.
         let (send, updates) = (send, updates);
+        let receive = || -> Result<Update> {
+            match updates.recv_timeout(Duration::from_secs(3))? {
+                Message::Update(update) => Ok(*update),
+                #[cfg(target_os = "linux")]
+                Message::Authorize(_) => panic!("demo must never request authorization"),
+            }
+        };
         let wait = |screen: &mut Screen, ready: fn(&Screen) -> bool| -> Result<()> {
             for _ in 0..20 {
-                screen.receive(updates.recv_timeout(Duration::from_secs(3))?);
+                screen.receive(receive()?);
                 if ready(screen) {
                     return Ok(());
                 }
@@ -302,7 +311,7 @@ fn worker_refreshes_without_input_then_processes_explicit_writes() -> Result<()>
             assert!(screen.notice.as_ref().unwrap().is_ok());
             assert!(!screen.view.needs_replug(), "demo only");
             send.send(Request::Refresh)?;
-            assert!(!screen.receive(updates.recv_timeout(Duration::from_secs(3))?));
+            assert!(!screen.receive(receive()?));
             assert!(screen.notice.as_ref().unwrap().is_ok());
         }
         Ok(())
@@ -501,5 +510,19 @@ fn refreshing_a_changed_shared_row_drops_only_the_affected_preview() -> Result<(
     assert!(view.action(false).is_err());
     assert!(worker::change(&engine, &Filter::default(), queued).is_err());
     assert!(!engine.home.join("backups").exists());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quitting_with_a_pending_password_request_releases_the_worker() -> Result<()> {
+    let (worker, ui) = mpsc::sync_channel(1);
+    let (reply, answer) = mpsc::sync_channel(1);
+    worker.send(Message::Authorize(reply))?;
+    drop(ui);
+    assert!(matches!(
+        answer.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
     Ok(())
 }

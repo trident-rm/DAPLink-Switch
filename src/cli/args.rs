@@ -21,6 +21,10 @@ pub struct Cli {
     /// 终端颜色
     #[arg(long, global = true, value_enum, default_value_t)]
     pub color: ColorChoice,
+    /// 本次 TUI 不自动挂载、清理残留或在退出时卸载配置盘
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    no_auto_mount: bool,
     #[command(flatten)]
     before: WriteArgs,
     #[command(subcommand)]
@@ -62,6 +66,10 @@ pub(super) struct SyncArgs {
 
 #[derive(Args, Default)]
 pub(super) struct Interactive {
+    /// 关闭启动和接入时的自动挂载、残留清理及退出时的自动卸载
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    pub no_auto_mount: bool,
     #[command(flatten)]
     demos: DemoArgs,
     #[command(flatten)]
@@ -171,6 +179,14 @@ impl Cli {
                 Command::Status(Query::default())
             }
         });
+        #[cfg(target_os = "linux")]
+        if self.no_auto_mount {
+            let Command::Tui(tui) = &mut command else {
+                anyhow::bail!("--no-auto-mount 只能用于交互式 TUI。");
+            };
+            ensure!(!tui.no_auto_mount, "--no-auto-mount 请只指定一次。");
+            tui.no_auto_mount = true;
+        }
         if let Command::Set { args, .. } | Command::Undo(args) = &mut command {
             merge(&mut args.expect, before.expect, "--expect")?;
             merge(&mut args.expect_rate, before.expect_rate, "--expect-rate")?;
@@ -222,6 +238,39 @@ impl Cli {
         };
         Ok((opts, command))
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn automatic_mounts_are_the_tui_default_only() -> Result<()> {
+    for (args, disabled) in [
+        (vec!["tui"], false),
+        (vec!["tui", "--no-auto-mount"], true),
+        (vec!["--no-auto-mount", "tui"], true),
+    ] {
+        let (_, command) = Cli::try_parse_from(args)?.resolve()?;
+        let Command::Tui(tui) = command else {
+            panic!("expected TUI")
+        };
+        assert_eq!(tui.no_auto_mount, disabled);
+    }
+    for other in ["status", "list", "set", "undo", "sync", "mount", "unmount"] {
+        let mut args = vec![other];
+        if other == "set" {
+            args.push("central");
+        }
+        let mut prefix = vec!["--no-auto-mount"];
+        prefix.extend_from_slice(&args);
+        assert!(Cli::try_parse_from(prefix)?.resolve().is_err());
+        args.push("--no-auto-mount");
+        assert!(Cli::try_parse_from(args).is_err());
+    }
+    assert!(
+        Cli::try_parse_from(["--no-auto-mount", "tui", "--no-auto-mount"])?
+            .resolve()
+            .is_err()
+    );
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "linux"))]

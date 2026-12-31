@@ -1,5 +1,8 @@
 //! Linux volume management. Discovery and status never invoke sudo.
 mod record;
+mod session;
+
+pub use session::Session;
 
 use super::{block, device_number, Block, Mount, MOUNTINFO, SYS_BLOCK};
 use crate::{
@@ -161,7 +164,7 @@ impl Volumes<'_> {
         );
         let root = self.root(uid, usb)?;
         let disk = disks.into_iter().find(|b| b.usb == *usb);
-        let current = Self::lookup(table, disk.as_ref().map(|d| d.dev), &root)?;
+        let current = Self::lookup(&table, disk.as_ref().map(|d| d.dev), &root)?.cloned();
         Ok(Target {
             usb: usb.clone(),
             disk,
@@ -170,17 +173,18 @@ impl Volumes<'_> {
         })
     }
 
-    fn lookup(mut table: Vec<Mount>, dev: Option<u64>, root: &Path) -> Result<Option<Mount>> {
+    fn lookup<'a>(table: &'a [Mount], dev: Option<u64>, root: &Path) -> Result<Option<&'a Mount>> {
         let Some(i) = table
             .iter()
             .position(|m| Some(m.dev) == dev || m.root == root)
         else {
             return Ok(None);
         };
-        let m = table.swap_remove(i);
+        let m = &table[i];
+        let mut others = table[..i].iter().chain(&table[i + 1..]);
         ensure!(
             m.fat_volume
-                && !table.iter().any(|other| {
+                && !others.any(|other| {
                     Some(other.dev) == dev
                         || other.dev == m.dev
                         || other.root == root
@@ -206,7 +210,7 @@ impl Volumes<'_> {
         }
     }
 
-    fn identify(&self, disk: &Block, volume: &Mount) -> Result<Port> {
+    fn port(&self, disk: &Block, volume: &Mount) -> Result<Port> {
         let p = volume
             .port(self.sys)
             .context("无法核对挂载盘的 USB 身份。")?;
@@ -216,12 +220,12 @@ impl Volumes<'_> {
                 && Path::new(&p.identity) == disk.path,
             "挂载盘的 USB 身份已变化。"
         );
-        p.verify_marker()?;
         Ok(p)
     }
 
     fn verify(&self, disk: &Block, volume: &Mount) -> Result<()> {
-        let p = self.identify(disk, volume)?;
+        let p = self.port(disk, volume)?;
+        p.verify_marker()?;
         config::parse(&p.bytes()?)?;
         ensure!(!p.readonly, "配置盘为只读。");
         Ok(())
@@ -306,7 +310,9 @@ impl Volumes<'_> {
                         check_path()
                     )
                 })?;
-                self.identify(b, m).with_context(check_path)?;
+                self.port(b, m)
+                    .and_then(|p| p.verify_marker())
+                    .with_context(check_path)?;
             }
             ensure!(
                 select().with_context(check_path)? == target,
@@ -363,13 +369,14 @@ impl Volumes<'_> {
         run: &mut impl FnMut(Action, Option<&Block>, &Path) -> Result<()>,
     ) -> Result<Mount> {
         run(Action::Mount, Some(disk), root)?;
-        let mounted = Self::lookup(self.table()?, Some(disk.dev), root)
+        let mounted = Self::lookup(&self.table()?, Some(disk.dev), root)
             .with_context(|| format!("挂载后无法确认 {}，请手动核对。", root.display()))?
             .filter(|m| m.root == root && m.dev == disk.dev)
+            .cloned()
             .context("未在专用挂载点找到目标盘，请手动核对。")?;
         let result = self.verify(disk, &mounted).and_then(|_| {
             ensure!(
-                Self::lookup(self.table()?, Some(disk.dev), root)?.as_ref() == Some(&mounted),
+                Self::lookup(&self.table()?, Some(disk.dev), root)? == Some(&mounted),
                 "校验后挂载记录已变化。"
             );
             self.register(uid, disk, &mounted)
@@ -396,8 +403,7 @@ impl Volumes<'_> {
     ) -> Result<()> {
         ensure!(
             expected.root == root
-                && Self::lookup(self.table()?, Some(expected.dev), root)?.as_ref()
-                    == Some(expected),
+                && Self::lookup(&self.table()?, Some(expected.dev), root)? == Some(expected),
             "挂载点已变化，已取消卸载。"
         );
         if disk.is_none() {
@@ -405,7 +411,7 @@ impl Volumes<'_> {
         }
         run(Action::Unmount, disk, root)?;
         ensure!(
-            Self::lookup(self.table()?, Some(expected.dev), root)?.is_none(),
+            Self::lookup(&self.table()?, Some(expected.dev), root)?.is_none(),
             "卸载后仍检测到配置盘，请核对。"
         );
         Ok(())
@@ -460,14 +466,15 @@ fn ids() -> (u32, u32) {
     unsafe { (libc::getuid(), libc::getgid()) }
 }
 
+#[derive(PartialEq)]
+enum Mode {
+    Interactive,
+    Quiet,
+    Automatic,
+}
+
 impl Volumes<'_> {
-    fn execute(
-        &self,
-        op: Action,
-        disk: Option<&Block>,
-        root: &Path,
-        interactive: bool,
-    ) -> Result<()> {
+    fn execute(&self, op: Action, disk: Option<&Block>, root: &Path, mode: Mode) -> Result<()> {
         let (uid, gid) = ids();
         let device = if let Some(disk) = disk {
             ensure!(
@@ -494,13 +501,22 @@ impl Volumes<'_> {
         } else {
             None
         };
-        let mut cmd = command(device.as_deref(), root, uid, gid, interactive);
-        if interactive {
+        let mut cmd = command(device.as_deref(), root, uid, gid, mode == Mode::Interactive);
+        if mode == Mode::Interactive {
             cmd.stdin(Stdio::inherit()).stderr(Stdio::inherit());
+        } else if mode == Mode::Automatic {
+            cmd.env("LC_ALL", "C");
         }
         let out = cmd
             .output()
             .context("无法执行系统挂载命令，请检查 sudo 和 util-linux。")?;
+        if mode == Mode::Automatic
+            && uid != 0
+            && !out.status.success()
+            && session::password_required(&out.stderr)
+        {
+            return Err(session::PasswordRequired.into());
+        }
         ensure!(
             out.status.success(),
             "系统{}失败，请检查权限和配置盘。{}",
@@ -523,7 +539,16 @@ pub fn change(home: &Path, filter: &Filter, json: bool, request: Request) -> Res
         && io::stdout().is_terminal()
         && io::stderr().is_terminal();
     volumes.change(request, filter, ids().0, |op, disk, root| {
-        volumes.execute(op, disk, root, interactive)
+        volumes.execute(
+            op,
+            disk,
+            root,
+            if interactive {
+                Mode::Interactive
+            } else {
+                Mode::Quiet
+            },
+        )
     })
 }
 

@@ -209,6 +209,14 @@ fn device_detail(view: &View, demo: bool, cols: &Columns) -> String {
             };
             text.push_str(&format!("{}:{}    SN {}", u.vid, u.pid, u.serial));
             if !demo {
+                #[cfg(target_os = "linux")]
+                match d.mount {
+                    crate::engine::MountStatus::UnmountOnExit => {
+                        text.push_str("    退出时自动卸载")
+                    }
+                    crate::engine::MountStatus::Existing => text.push_str("    由原工具卸载"),
+                    crate::engine::MountStatus::Manual => {}
+                }
                 text.push_str(&format!("    {}", d.drive));
             }
             text

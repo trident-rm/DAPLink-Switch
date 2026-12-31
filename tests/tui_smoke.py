@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 @contextmanager
-def terminal(exe: Path, *args: str):
+def terminal(exe: Path, *args: str, quit_key: bytes = b"q"):
     master, slave = os.openpty()
     try:
         termios.tcsetwinsize(slave, (24, 90))
@@ -35,7 +35,7 @@ def terminal(exe: Path, *args: str):
                     output.extend(os.read(master, 65536))
 
             yield expect
-            os.write(master, b"q")
+            os.write(master, quit_key)
             assert app.wait(timeout=5) == 0
             assert termios.tcgetattr(slave) == original, "Terminal mode not restored"
         finally:
@@ -90,6 +90,12 @@ def main(exe: Path) -> None:
         expect("[central]", b"j")
         expect("请先连接设备", b"\r")
         expect("筛选条件匹配 0 台", b"r")
+
+    if sys.platform == "linux":
+        with terminal(exe, "--demo", "--no-auto-mount", quit_key=b"\x03") as expect:
+            expect("Bus 1-1 当前 Trident 1af12ab4 2M master")
+        with terminal(exe, "tui", "--no-auto-mount", "--demo", quit_key=b"\x1b") as expect:
+            expect("Bus 1-1 当前 Trident 1af12ab4 2M master")
 
     # No subcommand should enter the TUI when both streams are terminals.
     with terminal(exe, "--demo-multi") as expect:

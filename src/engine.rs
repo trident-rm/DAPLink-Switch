@@ -12,6 +12,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(target_os = "linux")]
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub enum MountStatus {
+    #[default]
+    Manual,
+    Existing,
+    UnmountOnExit,
+}
+
 #[derive(Serialize, Default, Debug, Clone, PartialEq)]
 #[serde(rename_all = "PascalCase")]
 pub struct Device {
@@ -28,6 +37,9 @@ pub struct Device {
     pub undo: Undo,
     #[serde(skip)]
     pub port: Port,
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub mount: MountStatus,
 }
 
 impl Device {
@@ -213,9 +225,14 @@ impl Engine<'_> {
 
     pub fn state(&self) -> Result<State> {
         let ports = self.host.scan()?;
-        let mut state = self.local_state();
+        let mut state = self.inspect(&ports);
         state.warning.push_str(&self.host.mount_hint(&ports));
-        for p in &ports {
+        Ok(state)
+    }
+
+    pub fn inspect(&self, ports: &[Port]) -> State {
+        let mut state = self.local_state();
+        for p in ports {
             let mut d = Device {
                 usb: p.usb.clone(),
                 drive: p
@@ -254,7 +271,7 @@ impl Engine<'_> {
             }
             state.devices.push(d);
         }
-        Ok(state)
+        state
     }
 
     fn confirm(&self, p: &Port, filter: &Filter) -> Result<()> {

@@ -13,10 +13,17 @@ use std::{
 };
 
 pub(super) enum Request {
+    Poll,
     Refresh,
     Sync,
     Import { source: Subscription, text: String },
     Change(Box<(Device, Action)>),
+}
+
+pub(super) enum Message {
+    Update(Box<Update>),
+    #[cfg(target_os = "linux")]
+    Authorize(SyncSender<Result<()>>),
 }
 
 pub(super) struct Update {
@@ -28,17 +35,28 @@ pub(super) struct Update {
 pub(super) fn scan(engine: &Engine, filter: &Filter) -> State {
     let mut state = match engine.state() {
         Ok(state) => state,
-        Err(e) => {
-            let mut state = engine.local_state();
-            state.warning = format!("检测失败。{e:#} {}", state.warning);
-            return state;
-        }
+        Err(e) => return scan_error(engine, e),
     };
     if let Err(e) = state.restrict(filter) {
         state.devices.clear();
         state.warning = format!("{e:#}");
     }
     state
+}
+
+fn scan_error(engine: &Engine, err: anyhow::Error) -> State {
+    let mut state = engine.local_state();
+    state.warning = format!("检测失败。{err:#} {}", state.warning);
+    state
+}
+
+#[cfg(target_os = "linux")]
+fn authorize(updates: &SyncSender<Message>) -> Result<()> {
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    updates
+        .send(Message::Authorize(reply))
+        .map_err(|_| anyhow::anyhow!("界面已关闭。"))?;
+    answer.recv()?
 }
 
 pub(super) fn change(
@@ -54,29 +72,32 @@ pub(super) fn run(
     engine: Engine,
     filter: &Filter,
     requests: Receiver<Request>,
-    updates: SyncSender<Update>,
+    updates: SyncSender<Message>,
     interval: Duration,
+    #[cfg(target_os = "linux")] mut mounts: Option<&mut crate::linux::mount::Session<'_>>,
 ) {
     // USB enumeration may take a while. Make local profiles available first.
     let mut local = engine.local_state();
     local.warning.push_str("正在检测 Horco V208…");
     if updates
-        .send(Update {
+        .send(Message::Update(Box::new(Update {
             state: local,
             result: None,
             synced: None,
-        })
+        })))
         .is_err()
     {
         return;
     }
-    let mut request = Request::Refresh;
+    let mut request = Request::Poll;
     let mut download = None;
     let store = Store::new(&engine.home);
     loop {
         let mut synced = None;
+        #[cfg(target_os = "linux")]
+        let retry = matches!(request, Request::Refresh);
         let result = match request {
-            Request::Refresh => None,
+            Request::Poll | Request::Refresh => None,
             Request::Sync => {
                 if !engine.host.is_demo() && download.is_none() {
                     let home = engine.home.clone();
@@ -90,7 +111,14 @@ pub(super) fn run(
                 synced = Some(sync::import(&store, source, &text, false));
                 None
             }
-            Request::Change(pair) => Some(change(&engine, filter, *pair)),
+            Request::Change(pair) => {
+                let writer = &engine;
+                #[cfg(target_os = "linux")]
+                let managed = mounts.as_deref().map(|session| session.engine());
+                #[cfg(target_os = "linux")]
+                let writer = managed.as_ref().unwrap_or(writer);
+                Some(change(writer, filter, *pair))
+            }
         };
         if result.is_none()
             && synced.is_none()
@@ -103,20 +131,29 @@ pub(super) fn run(
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("下载任务异常退出。")));
             synced = Some(response.and_then(|data| sync::apply(&store, data, false)));
         }
-        let state = scan(&engine, filter);
+        let refresh = || scan(&engine, filter);
+        #[cfg(target_os = "linux")]
+        let state = match mounts.as_deref_mut() {
+            Some(session) => session
+                .refresh(retry, || authorize(&updates))
+                .unwrap_or_else(|e| scan_error(&engine, e)),
+            None => refresh(),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let state = refresh();
         if updates
-            .send(Update {
+            .send(Message::Update(Box::new(Update {
                 state,
                 result,
                 synced,
-            })
+            })))
             .is_err()
         {
             break;
         }
         request = match requests.recv_timeout(interval) {
             Ok(request) => request,
-            Err(RecvTimeoutError::Timeout) => Request::Refresh,
+            Err(RecvTimeoutError::Timeout) => Request::Poll,
             Err(RecvTimeoutError::Disconnected) => break,
         };
     }

@@ -245,6 +245,29 @@ fn replug_reminder_occupies_three_centered_rows_between_the_lists() -> anyhow::R
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn replug_steps_reflect_who_will_unmount_each_probe() -> anyhow::Result<()> {
+    use crate::engine::MountStatus;
+    let mut screen = two_hosts()?;
+    screen.demo = false;
+    for (i, mount, expected) in [
+        (0, MountStatus::UnmountOnExit, "按 Q 退出，等待自动卸载成功"),
+        (1, MountStatus::Existing, "请先用原工具卸载配置盘"),
+    ] {
+        screen.view.state.devices[i].mount = mount;
+        screen.view.navigate(KeyCode::Tab);
+        let port = screen.view.device().unwrap().port.clone();
+        screen.view.finish_write(port, true);
+        for width in [38, 76] {
+            let lines = layout(&screen, "Linux USB", width, 13);
+            assert!(lines.iter().any(|l| l.text.trim() == expected));
+            assert!(lines.iter().all(|l| l.text.width() <= width));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn primary_shortcut_tracks_device_selection_preview_and_undo() -> anyhow::Result<()> {
     let mut screen = two_hosts()?;
     assert_eq!(bars::next_key(&screen), "Tab");
