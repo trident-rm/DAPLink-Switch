@@ -77,6 +77,15 @@ impl Device {
     }
 }
 
+// A diagnostic can outlive the device row. Its path is for display and
+// copying only, never a Port that could be used for device I/O.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountPoint {
+    pub usb: Usb,
+    pub root: PathBuf,
+    pub label: &'static str,
+}
+
 #[derive(Serialize, Default, PartialEq)]
 #[serde(rename_all = "PascalCase")]
 pub struct State {
@@ -87,6 +96,8 @@ pub struct State {
     pub synced_at: Option<String>,
     pub devices: Vec<Device>,
     pub warning: String,
+    #[serde(skip)]
+    pub mount_issues: Vec<MountPoint>,
 }
 
 impl State {

@@ -1,13 +1,13 @@
 //! A configuration snapshot lives for one connection. A mount created here
 //! lives for one operation, unless releasing it fails.
 use super::{
-    block, candidates, exact, ids, preserve_mount, Action, Attached, Block, Filter, Mode, Mount,
-    Port, Request, RollbackFailed, Volumes, NO_DISK,
+    block, candidates, exact, ids, preserve_mount, Action, Attached, Block, CheckMount, Filter,
+    Mode, Mount, Port, Request, RollbackFailed, Volumes, NO_DISK,
 };
 use crate::{
     config,
     control::{self, Restart},
-    engine::{Action as Change, Device, Engine, Host, MountStatus, Outcome, State},
+    engine::{Action as Change, Device, Engine, Host, MountPoint, MountStatus, Outcome, State},
     files,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -85,12 +85,30 @@ impl Probe {
 struct Inventory {
     probes: Vec<Probe>,
     warnings: Vec<String>,
+    mount_issues: Vec<MountPoint>,
 }
 
 struct Snapshot {
     disk: Block,
     // Cache failures as well, so an idle poll never prompts again.
-    reading: Result<Device, String>,
+    reading: Result<Device, MountFailure>,
+}
+
+struct MountFailure {
+    message: String,
+    point: Option<MountPoint>,
+}
+
+fn failed_mount(disk: &Block, err: &anyhow::Error) -> Option<MountPoint> {
+    if err.is::<RollbackFailed>() {
+        return None; // Already reported with the pending unmount.
+    }
+    let check = err.downcast_ref::<CheckMount>()?;
+    Some(MountPoint {
+        usb: disk.usb.clone(),
+        root: check.root.clone(),
+        label: "挂载失败",
+    })
 }
 
 struct Owned {
@@ -320,9 +338,12 @@ impl<'a> Session<'a> {
                     disk: disk.clone(),
                     mounted,
                 }),
-                Err(e) => result
-                    .warnings
-                    .push(format!("Bus {} {e:#}", disk.usb.bus_id)),
+                Err(e) => {
+                    result.mount_issues.extend(failed_mount(disk, &e));
+                    result
+                        .warnings
+                        .push(format!("Bus {} {e:#}", disk.usb.bus_id));
+                }
             }
         }
         Ok(result)
@@ -337,23 +358,22 @@ impl<'a> Session<'a> {
             return Ok(None);
         };
         if m.root == root {
-            v.registered(self.uid, &disk.usb, m, Some(disk))?;
+            v.registered(self.uid, &disk.usb, m, Some(disk))
+                .with_context(|| CheckMount::new(&m.root, ""))?;
         } else {
             ensure!(
                 v.managed(self.uid, &m.root).is_none(),
-                "设备号指向其他探针的挂载点。"
+                CheckMount::new(&m.root, "设备号指向其他探针的挂载点。")
             );
         }
-        Ok(Some(v.port(disk, m)?))
+        v.port(disk, m)
+            .map(Some)
+            .with_context(|| CheckMount::new(&m.root, ""))
     }
 
     fn detect(&mut self) -> Result<Inventory> {
-        let inventory = self.inventory().map_err(|error| {
+        let inventory = self.inventory().inspect_err(|_| {
             self.snapshots.clear();
-            match self.pending.first() {
-                Some(owned) => error.context(owned.error.clone()),
-                None => error,
-            }
         })?;
         self.snapshots
             .retain(|s| inventory.probes.iter().any(|p| p.disk == s.disk));
@@ -364,21 +384,35 @@ impl<'a> Session<'a> {
         self.snapshots.iter().find(|s| &s.disk == disk)
     }
 
+    // A failed unmount remains actionable even if the next scan fails or
+    // there is no longer a device row (e.g. an explicit USB filter).
+    pub fn add_pending(&self, state: &mut State) {
+        for owned in self.pending.iter().rev() {
+            state.warning.insert_str(0, &owned.error);
+        }
+        state
+            .mount_issues
+            .extend(self.pending.iter().map(|owned| MountPoint {
+                usb: owned.disk.usb.clone(),
+                root: owned.mount.root.clone(),
+                label: "卸载失败",
+            }));
+    }
+
     // Merge the last reading with current local profiles and mount metadata.
     // No probe filesystem is accessed while the TUI is idle.
     fn display(&self, inventory: Inventory) -> State {
         let mut state = self.engine().local_state();
-        for owned in self.pending.iter().rev() {
-            state.warning.insert_str(0, &owned.error);
-        }
+        self.add_pending(&mut state);
         for probe in inventory.probes {
             let Some(snapshot) = self.snapshot(&probe.disk) else {
                 continue;
             };
             let mut d = match &snapshot.reading {
                 Ok(device) => device.clone(),
-                Err(message) => {
-                    state.warning.push_str(message);
+                Err(failure) => {
+                    state.warning.push_str(&failure.message);
+                    state.mount_issues.extend(failure.point.clone());
                     continue;
                 }
             };
@@ -407,6 +441,7 @@ impl<'a> Session<'a> {
             state.devices.push(d);
         }
         state.warning.push_str(&inventory.warnings.join(" "));
+        state.mount_issues.extend(inventory.mount_issues);
         state
     }
 
@@ -564,7 +599,10 @@ impl<'a> Session<'a> {
             };
             self.snapshots.push(Snapshot {
                 disk: disk.clone(),
-                reading: Err(message),
+                reading: Err(MountFailure {
+                    message,
+                    point: failed_mount(disk, &e),
+                }),
             });
             e.context(format!("Bus {bus} 自动挂载失败，按 R 重试。"))
         })?;

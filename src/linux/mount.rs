@@ -109,6 +109,35 @@ impl std::fmt::Display for RollbackFailed {
     }
 }
 
+// Keep the actual path with the diagnostic through anyhow's context chain.
+#[derive(Debug)]
+struct CheckMount {
+    root: PathBuf,
+    reason: String,
+}
+
+impl CheckMount {
+    fn new(root: &Path, reason: impl Into<String>) -> Self {
+        Self {
+            root: root.to_owned(),
+            reason: reason.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for CheckMount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}请手动核对挂载点 {}。",
+            self.reason,
+            self.root.display()
+        )
+    }
+}
+
+impl std::error::Error for CheckMount {}
+
 struct Volumes<'a> {
     sys: &'a Path,
     table: &'a Path,
@@ -225,8 +254,7 @@ impl Volumes<'_> {
                         || other.root == root
                         || other.root.starts_with(&m.root)
                 }),
-            "配置盘或挂载点有冲突，无法确认唯一的 FAT 卷。请手动核对 {}。",
-            root.display()
+            CheckMount::new(root, "配置盘或挂载点有冲突，无法确认唯一的 FAT 卷。")
         );
         Ok(Some(m))
     }
@@ -305,7 +333,7 @@ impl Volumes<'_> {
         let mut cleaned = String::new();
         if let Some(m) = current {
             let live = disk.as_ref().filter(|b| b.dev == m.dev);
-            let check_path = || format!("请手动核对挂载点 {}。", m.root.display());
+            let check_path = || CheckMount::new(&m.root, "");
             if let Request::Mount {
                 no_auto_unmount: true,
             } = request
@@ -324,8 +352,7 @@ impl Volumes<'_> {
                 // A reused device number can point at another probe's old mount.
                 ensure!(
                     m.root == *root || self.managed(uid, &m.root).is_none(),
-                    "设备号指向其他烧录器主机的挂载点，请手动核对 {}。",
-                    m.root.display()
+                    CheckMount::new(&m.root, "设备号指向其他烧录器主机的挂载点。")
                 );
                 self.verify(b, m).with_context(check_path)?;
                 return Ok((
@@ -341,10 +368,7 @@ impl Volumes<'_> {
             if !registered {
                 // Legacy mounts can only be identified while still online.
                 let b = live.with_context(|| {
-                    format!(
-                        "没有对应的新版 dap 挂载登记，无法清理离线挂载。{}",
-                        check_path()
-                    )
+                    CheckMount::new(&m.root, "没有对应的新版 dap 挂载登记，无法清理离线挂载。")
                 })?;
                 self.port(b, m)
                     .and_then(|p| p.verify_marker())
@@ -352,8 +376,7 @@ impl Volumes<'_> {
             }
             ensure!(
                 select().with_context(check_path)? == target,
-                "设备、筛选结果或挂载记录已变化。{}",
-                check_path()
+                CheckMount::new(&m.root, "设备、筛选结果或挂载记录已变化。")
             );
             self.detach(live, root, m, &mut run)
                 .with_context(check_path)?;
@@ -386,7 +409,7 @@ impl Volumes<'_> {
                 );
                 self.attach(disk, root, uid, &mut run)
             })
-            .with_context(|| format!("{cleaned}未能完成挂载 {}。", root.display()))?;
+            .with_context(|| CheckMount::new(root, format!("{cleaned}未能完成挂载。")))?;
         Ok((
             Outcome {
                 changed: true,

@@ -439,6 +439,26 @@ fn existing_external_legacy_and_registered_mounts_are_never_adopted_or_polled_fo
 }
 
 #[test]
+fn unregistered_offline_mount_keeps_the_path_even_without_a_device_row() -> Result<()> {
+    let f = Fixture::connected()?;
+    f.stale(false)?;
+    let all = Filter::default();
+    let mut session = f.session(&all);
+    for retry in [false, false, true] {
+        let state = session.refresh_with(retry, no_prompt, no_command)?;
+        assert!(state.devices.is_empty());
+        assert!(state.warning.contains("无法清理离线挂载"));
+        assert_eq!(state.mount_issues.len(), 1);
+        assert_eq!(state.mount_issues[0].usb.bus_id, "1-1");
+        assert_eq!(state.mount_issues[0].root, f.managed());
+        assert!(serde_json::to_value(state)?.get("MountIssues").is_none());
+    }
+    fs::remove_file(f.sys.join(key(f.dev)))?;
+    assert!(session.state()?.mount_issues.is_empty());
+    Ok(())
+}
+
+#[test]
 fn failed_probe_waits_for_r_and_does_not_block_other_operations() -> Result<()> {
     let f = Fixture::connected()?;
     f.add("1-2", "sdb", f.dev + 1, SN)?;
@@ -457,6 +477,11 @@ fn failed_probe_waits_for_r_and_does_not_block_other_operations() -> Result<()> 
     let first = session.refresh_with(false, no_prompt, &mut run)?;
     assert_eq!(first.devices.len(), 1);
     assert!(first.warning.contains("1-2") && first.warning.contains("按 R 重试"));
+    assert_eq!(first.mount_issues.len(), 1);
+    assert_eq!(first.mount_issues[0].usb.bus_id, "1-2");
+    assert!(first.mount_issues[0]
+        .root
+        .ends_with("daplink-switch-1000-FAED-4873-0123ABCD-1-2"));
     let waiting = session.refresh_with(false, no_prompt, no_command)?;
     assert_eq!(waiting.warning, first.warning);
     session.change_with(
@@ -760,6 +785,9 @@ fn cleans_registered_blocker_on_reconnect_and_offline_residue_on_exit() -> Resul
     fs::remove_file(f.sys.join(key(f.dev)))?;
     let state = session.refresh_with(false, no_prompt, no_command)?;
     assert!(state.devices.is_empty() && state.warning.contains("请勿拔线"));
+    assert_eq!(state.mount_issues.len(), 1);
+    assert_eq!(state.mount_issues[0].root, f.managed());
+    assert_eq!(state.mount_issues[0].label, "卸载失败");
     let mut reports = vec![];
     session.close_with(no_prompt, &mut run, |msg| reports.push(msg.to_string()))?;
     assert_eq!(reports, ["Bus 1-1 配置盘已卸载。"]);

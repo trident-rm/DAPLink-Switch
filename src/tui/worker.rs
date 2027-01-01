@@ -160,7 +160,11 @@ pub(super) fn run(
                 } else {
                     session.state()
                 };
-                state.unwrap_or_else(|e| scan_error(&engine, e))
+                state.unwrap_or_else(|e| {
+                    let mut state = scan_error(&engine, e);
+                    session.add_pending(&mut state);
+                    state
+                })
             }
             None => refresh(),
         };
