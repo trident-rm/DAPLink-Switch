@@ -51,7 +51,9 @@ Linux 挂载测试使用临时的 sysfs、挂载表、本机登记和模拟命�
 - 空闲、切换设备、预览和更新本地清单时，确认没有重复挂卸。按 R 应逐台重读。用其他工具修改配置后尝试应用原预览，确认程序停止写入并显示新值。快速拔插同口同序列号设备，确认旧预览、撤销和插拔提醒都已清除。
 - 单击配置、Enter 和 U 都只操作目标盘。原厂固件和成功的热切换每次临时挂卸一次。软件重启前卸载旧盘，重连后按需挂载新盘进行复核，读完立即卸载。核对挂载表和本机登记。用 Q、Esc 和 Ctrl+C 分别验证正常退出不重复挂卸。
 - 模拟盘忙，确认写入结果和卸载失败提示同时可见，只有该台被锁定。解除占用后按 R，确认只重试该台卸载，没有再次写入。仍然占用时退出，核对退出码 2、失败明细和其他盘的卸载结果。
-- 用 `dap tui --no-auto-mount` 和 `dap --no-auto-mount` 检查关闭自动管理的行为。在另一个终端运行 `dap mount`，确认能自动发现已挂载设备。再启动默认 TUI，验证已有挂载可热切换，需重启时提示手动处理，退出后挂载仍保留。另用独立的 `dap set` 和 `dap undo` 验证主动重启与挂载恢复。
+- 用 `dap tui --no-auto-mount` 和 `dap --no-auto-mount` 检查关闭自动管理的行为。在另一个终端运行 `dap mount`，确认能自动发现已挂载设备。再启动默认 TUI，验证已有挂载可热切换，需重启时提示手动处理，退出后挂载仍保留。
+- 在未挂载的盘上用 `dap set` 和 `dap undo` 验证按需挂卸。在已有挂载上验证默认只允许热切换，改用 `--no-auto-mount` 验证主动重启与挂载恢复。一台已挂载、另一台未挂载时，默认命令应要求唯一筛选。
+- 用 `--json` 验证正常卸载后仍返回目标配置、空 `Drive` 和 `MountStatus=unmounted`。模拟写入成功但盘忙，核对退出码 2、`Ok=false`、`Changed=true`、`MountStatus=unmount_failed` 和单独卸载提示。
 - 多支探针用 `--busid`、`--serial` 等条件唯一选择挂载对象。重复挂载应复用现有盘。由其他工具挂载的盘不可由 `dap unmount` 卸载。
 - 用 `dap tui --demo-multi` 核对两支同号模拟探针的选择、切换和撤销互不影响。实机验收时，先确认总线位置，分别测试地址变化、速率变化以及 `keep`。核对 `2M` 与 `125K` 互切后的文件长度、其他字段和注释。
 - 在同一次 USB 连接中验证 `undo`。重新插拔后检查旧记录不能撤销。WSL 2 需再次转发和挂载后检查。确认配置和各台设备的备份位于当前用户的 `~/.daplink-switch/`。
@@ -64,7 +66,7 @@ Linux 挂载测试使用临时的 sysfs、挂载表、本机登记和模拟命�
 | `src/usb.rs` | USB 身份、设备筛选和备份目录命名 |
 | `src/control.rs`、`src/control/unix.rs`、`src/windows/control.rs` | 热切换和重启协议、USB 管理接口、回执和重连校验 |
 | `src/windows.rs` | Windows 配置盘与烧录器主机的 USB 身份识别、写入互斥 |
-| `src/linux.rs`、`src/linux/mount.rs`、`src/linux/mount/` | Linux 与 WSL 2 的 USB 身份识别、配置盘挂卸、登记、TUI 自动管理和残留清理 |
+| `src/linux.rs`、`src/linux/` | Linux 与 WSL 2 的 USB 身份识别、配置盘挂卸、登记、授权、TUI 与 CLI 按需挂卸和残留清理 |
 | `src/macos.rs` | macOS 挂载盘识别和 IOKit |
 | `src/cli/args.rs`、`src/cli.rs` | clap 参数解析、命令行与 JSON 输出 |
 | `src/tui.rs`、`src/tui/` | 终端事件、后台检测和写入、逐台预览和渲染 |

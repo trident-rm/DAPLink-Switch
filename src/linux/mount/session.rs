@@ -1,5 +1,9 @@
 //! A configuration snapshot lives for one connection. A mount created here
 //! lives for one operation, unless releasing it fails.
+mod cli;
+
+pub use cli::write;
+
 use super::{
     block, candidates, exact, ids, preserve_mount, Action, Attached, Block, CheckMount, Filter,
     Mode, Mount, Port, Request, RollbackFailed, Volumes, NO_DISK,
@@ -120,7 +124,7 @@ struct Owned {
 impl Owned {
     fn failed(&mut self, err: &anyhow::Error) {
         self.error = format!(
-            "Bus {} 卸载失败，请勿拔线。按 R 重试。{} {err:#}",
+            "Bus {} 卸载失败，请勿拔线。{} {err:#}",
             self.disk.usb.bus_id,
             self.mount.root.display()
         );
@@ -136,6 +140,32 @@ struct Visit {
 }
 
 impl Visit {
+    fn read(&mut self, engine: &Engine) -> Device {
+        let config = self.config.take().map_or_else(|| self.port.config(), Ok);
+        engine.describe(&self.port, config, true)
+    }
+
+    fn switch(
+        &mut self,
+        session: &Session,
+        batch: &mut Batch,
+        lock: &SessionLock,
+        mut device: Device,
+        action: Change,
+    ) -> Result<Outcome> {
+        // Rebind only the port. Preserve the preview and undo record so
+        // the engine can detect changes before committing the write.
+        device.port = self.port.clone();
+        self.config = None;
+        session.engine().switch_locked(
+            session.filter,
+            &device,
+            action,
+            lock,
+            |_, previous, expected| self.activate(session, batch, previous, expected),
+        )
+    }
+
     fn attached(disk: &Block, attached: Attached) -> Self {
         Self {
             port: attached.port,
@@ -168,7 +198,9 @@ impl Visit {
         }
         // The write has already been read back. Never read this path again
         // after detach, even if sending the USB request subsequently fails.
-        self.config = Some(config::parse(expected)?);
+        if self.config.is_none() {
+            self.config = Some(config::parse(expected)?);
+        }
         if let Err(err) = v.release(session.uid, owned, |op, disk, root| {
             (batch.run)(v, op, disk, root)
         }) {
@@ -217,6 +249,12 @@ impl Visit {
         previous: &config::Config,
         expected: &[u8],
     ) -> Result<Option<String>> {
+        // No later refresh is guaranteed for CLI writes. Keep the verified
+        // bytes even if activation loses the USB device. A remount replaces
+        // this snapshot with its own reading.
+        if session.cli_write {
+            self.config = Some(config::parse(expected)?);
+        }
         if self.owned.is_none() {
             return (session.activate)(&self.port, previous, expected, &mut preserve_mount);
         }
@@ -249,6 +287,9 @@ type Activate = fn(
 pub struct Session<'a> {
     home: &'a Path,
     filter: &'a Filter,
+    // Unlike TUI selection, a CLI write must remain unambiguous even
+    // without an explicit USB filter, including after authorization.
+    cli_write: bool,
     closing: &'a AtomicBool,
     volumes: Volumes<'a>,
     uid: u32,
@@ -292,6 +333,7 @@ impl<'a> Session<'a> {
         Self {
             home,
             filter,
+            cli_write: false,
             closing,
             volumes: Volumes::system(home),
             uid: ids().0,
@@ -313,11 +355,19 @@ impl<'a> Session<'a> {
         let v = &self.volumes;
         let mut disks = candidates(v.sys)?;
         disks.retain(|d| self.filter.matches(&d.usb));
-        ensure!(
-            !self.filter.active() || disks.len() == 1,
-            "USB 筛选条件匹配 {} 个设备或分区，请唯一指定设备。",
-            disks.len()
-        );
+        if self.cli_write || self.filter.active() {
+            ensure!(!disks.is_empty(), "{NO_DISK}");
+            ensure!(
+                disks.len() == 1,
+                "USB 筛选条件匹配 {} 个设备或分区，请用 --busid 等条件唯一指定设备。可选 {}",
+                disks.len(),
+                disks
+                    .iter()
+                    .map(|d| d.usb.to_string())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            );
+        }
         let mut result = Inventory::default();
         if disks.is_empty() {
             result.warnings.push(NO_DISK.into());
@@ -387,7 +437,9 @@ impl<'a> Session<'a> {
     // there is no longer a device row (e.g. an explicit USB filter).
     pub fn add_pending(&self, state: &mut State) {
         for owned in self.pending.iter().rev() {
-            state.warning.insert_str(0, &owned.error);
+            state
+                .warning
+                .insert_str(0, &format!("{} 按 R 重试。", owned.error));
         }
         state
             .mount_issues
@@ -418,7 +470,7 @@ impl<'a> Session<'a> {
             if let Some(owned) = self.pending.iter().find(|o| o.disk == probe.disk) {
                 d.mount = MountStatus::UnmountFailed;
                 d.ready = false;
-                d.issue.clone_from(&owned.error);
+                d.issue = format!("{} 按 R 重试。", owned.error);
             } else {
                 let port = probe.port();
                 if !probe.can_resume(&d) {
@@ -541,10 +593,10 @@ impl<'a> Session<'a> {
         Ok((port, outcome))
     }
 
-    fn open(&self, probe: &Probe, batch: &mut Batch) -> Result<(SessionLock, Option<Attached>)> {
+    fn open(&self, probe: &Probe, batch: &mut Batch) -> Result<(SessionLock, Visit)> {
         let disk = &probe.disk;
         let exact = exact(&disk.usb);
-        let filter = if self.filter.active() {
+        let filter = if self.cli_write || self.filter.active() {
             self.filter
         } else {
             &exact
@@ -557,7 +609,14 @@ impl<'a> Session<'a> {
                     self.mounted(disk, &v.table()?)?.as_ref() == Some(port),
                     "已有挂载已变化。"
                 );
-                return Ok((lock, None));
+                return Ok((
+                    lock,
+                    Visit {
+                        port: port.clone(),
+                        config: None,
+                        owned: None,
+                    },
+                ));
             }
             ensure!(!self.closing.load(Ordering::Relaxed), "正在退出。");
             let (_, attached) = v.apply(
@@ -570,7 +629,7 @@ impl<'a> Session<'a> {
                 |op, disk, root| run(v, op, disk, root),
             )?;
             let attached = attached.context("挂载状态已变化。")?;
-            Ok((lock, Some(attached)))
+            Ok((lock, Visit::attached(disk, attached)))
         })
     }
 
@@ -582,7 +641,7 @@ impl<'a> Session<'a> {
     ) -> Result<Option<Outcome>> {
         let disk = &probe.disk;
         self.snapshots.retain(|s| s.disk != *disk);
-        let (lock, attached) = self.open(probe, batch).map_err(|e| {
+        let (lock, mut visit) = self.open(probe, batch).map_err(|e| {
             let bus = &disk.usb.bus_id;
             let message = if let Some(RollbackFailed(mount)) = e.downcast_ref() {
                 self.pending.retain(|old| old.mount.root != mount.root);
@@ -590,7 +649,7 @@ impl<'a> Session<'a> {
                     disk: disk.clone(),
                     mount: mount.clone(),
                     rollback: true,
-                    error: format!("Bus {bus} 卸载失败，请勿拔线。按 R 重试。{e:#}"),
+                    error: format!("Bus {bus} 卸载失败，请勿拔线。{e:#}"),
                 });
                 format!("Bus {bus} 挂载校验或登记失败，按 R 重新读取。")
             } else {
@@ -605,51 +664,13 @@ impl<'a> Session<'a> {
             });
             e.context(format!("Bus {bus} 自动挂载失败，按 R 重试。"))
         })?;
-        let mut visit = match attached {
-            Some(attached) => {
-                // A verified new mount may have replaced a stale one after replug.
-                self.pending.retain(|o| o.mount.root != attached.mount.root);
-                Visit::attached(disk, attached)
-            }
-            None => Visit {
-                port: probe.port(),
-                config: None,
-                owned: None,
-            },
-        };
-
-        // No early returns between mount and cleanup. Rebind only the port,
-        // preserving the preview's configuration and undo record for switch.
-        let engine = self.engine();
-        let result = change.map(|(mut device, action)| {
-            device.port = visit.port.clone();
-            visit.config = None;
-            engine.switch_locked(
-                self.filter,
-                &device,
-                action,
-                &lock,
-                |_, previous, expected| visit.activate(self, batch, previous, expected),
-            )
-        });
-        let Visit {
-            port,
-            config,
-            owned,
-        } = visit;
-        let config = config.map_or_else(|| port.config(), Ok);
-        let mut device = engine.describe(&port, config, true);
-        let mut snapshot = disk.clone();
-        if let Some(owned) = owned {
-            if !owned.rollback {
-                snapshot = owned.disk.clone();
-            }
-            if owned.error.is_empty() {
-                self.release(owned, Some(lock), batch);
-            } else {
-                self.pending.push(owned);
-            }
+        if let Some(owned) = &visit.owned {
+            // A verified new mount may have replaced a stale one after replug.
+            self.pending.retain(|o| o.mount.root != owned.mount.root);
         }
+        let result =
+            change.map(|(device, action)| visit.switch(self, batch, &lock, device, action));
+        let (snapshot, mut device) = self.finish(probe, visit, lock, batch);
         if probe.mounted.is_none() {
             device.port = snapshot.port();
             device.drive.clear();
@@ -659,6 +680,28 @@ impl<'a> Session<'a> {
             reading: Ok(device),
         });
         result.transpose()
+    }
+
+    fn finish(
+        &mut self,
+        probe: &Probe,
+        mut visit: Visit,
+        lock: SessionLock,
+        batch: &mut Batch,
+    ) -> (Block, Device) {
+        let device = visit.read(&self.engine());
+        let mut snapshot = probe.disk.clone();
+        if let Some(owned) = visit.owned {
+            if !owned.rollback {
+                snapshot = owned.disk.clone();
+            }
+            if owned.error.is_empty() {
+                self.release(owned, Some(lock), batch);
+            } else {
+                self.pending.push(owned);
+            }
+        }
+        (snapshot, device)
     }
 
     fn unmount(

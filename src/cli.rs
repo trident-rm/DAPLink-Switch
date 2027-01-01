@@ -4,7 +4,7 @@ mod settings;
 #[cfg(target_os = "linux")]
 use crate::linux::mount::{self, Request};
 use crate::{
-    engine::{Action, Demo, Engine, Host, Outcome, State, REPLUG},
+    engine::{Action, Demo, Device, Engine, Host, Outcome, State, REPLUG},
     profiles,
 };
 use anyhow::{ensure, Result};
@@ -61,16 +61,22 @@ impl Cli {
 
 impl Options {
     fn report(&self, mut reply: Outcome, state: Option<&State>) -> Result<u8> {
+        #[cfg(target_os = "linux")]
+        let ok = !reply.unmount_failed;
+        #[cfg(not(target_os = "linux"))]
+        let ok = true;
         if self.json {
-            if reply.replug {
+            if ok && reply.replug {
                 reply.message.push_str(REPLUG);
             }
             println!(
                 "{}",
-                serde_json::json!({"Ok":true,"Changed":reply.changed,
+                serde_json::json!({"Ok":ok,"Changed":reply.changed,
                 "Message":reply.message,"RadioVerified":false,
                 "ReplugRequired":reply.replug,"State":state})
             );
+        } else if !ok {
+            print_error(&reply.message);
         } else if !reply.message.is_empty() {
             let style = if reply.changed { SUCCESS } else { ACCENT };
             anstream::println!("{style}{}{style:#}", clean(&reply.message));
@@ -79,7 +85,7 @@ impl Options {
                 anstream::println!("{emphasis}【重要】{REPLUG}{emphasis:#}");
             }
         }
-        Ok(0)
+        Ok(if ok { 0 } else { 2 })
     }
 
     fn execute(&self, command: Command, home: PathBuf, host: &(dyn Host + Sync)) -> Result<u8> {
@@ -130,18 +136,15 @@ impl Options {
 
     fn write(&self, e: &Engine, args: args::WriteArgs, id: Option<String>) -> Result<u8> {
         let filter = &args.query.filter;
+        #[cfg(target_os = "linux")]
+        if !args.no_auto_mount && !e.host.is_demo() {
+            let action = write_action(&e.local_state(), id)?;
+            let (reply, state) =
+                mount::write(&e.home, filter, self.json, action, |d| args.check(d))?;
+            return self.report(reply, Some(&state));
+        }
         let state = e.query(filter)?;
-        let action = if let Some(id) = id {
-            ensure!(
-                !state.profiles.is_empty(),
-                "{} {}",
-                profiles::EMPTY,
-                state.warning
-            );
-            Action::SetById(profiles::choose(&state.profiles, &id)?.clone(), id)
-        } else {
-            Action::Undo
-        };
+        let action = write_action(&state, id)?;
         let d = match state.devices.as_slice() {
             [] => anyhow::bail!(
                 "未检测到 Horco V208 烧录器主机，请检查 USB 和配置盘。{}",
@@ -152,23 +155,7 @@ impl Options {
                 "发现多支探针，请先用 dap status 核对，再用 --busid、--serial 等条件指定一台。"
             ),
         };
-        ensure!(d.ready, "{}", d.issue);
-        if let Some(expected) = args.expect {
-            ensure!(
-                d.address == expected,
-                "当前地址为 {}，与预期 {} 不符，已取消。",
-                d.address,
-                expected
-            );
-        }
-        if let Some(rate) = args.expect_rate {
-            ensure!(
-                d.rate == rate,
-                "当前速率为 {}，与预期 {} 不符，已取消。",
-                d.rate,
-                rate
-            );
-        }
+        args.check(d)?;
         let mut reply = e.switch(filter, d, action)?;
         let updated = if self.json {
             match e.query(filter) {
@@ -182,6 +169,45 @@ impl Options {
             None
         };
         self.report(reply, updated.as_ref())
+    }
+}
+
+fn write_action(state: &State, id: Option<String>) -> Result<Action> {
+    let Some(id) = id else {
+        return Ok(Action::Undo);
+    };
+    ensure!(
+        !state.profiles.is_empty(),
+        "{} {}",
+        profiles::EMPTY,
+        state.warning
+    );
+    Ok(Action::SetById(
+        profiles::choose(&state.profiles, &id)?.clone(),
+        id,
+    ))
+}
+
+impl args::WriteArgs {
+    fn check(&self, d: &Device) -> Result<()> {
+        ensure!(d.ready, "{}", d.issue);
+        if let Some(expected) = self.expect.as_deref() {
+            ensure!(
+                d.address == expected,
+                "当前地址为 {}，与预期 {} 不符，已取消。",
+                d.address,
+                expected
+            );
+        }
+        if let Some(rate) = self.expect_rate.as_deref() {
+            ensure!(
+                d.rate == rate,
+                "当前速率为 {}，与预期 {} 不符，已取消。",
+                d.rate,
+                rate
+            );
+        }
+        Ok(())
     }
 }
 
@@ -273,5 +299,52 @@ fn show(e: &Engine, state: &State) {
                 if current { "  当前" } else { "" }
             );
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn automatic_set_rejects_invalid_profiles_before_accessing_a_volume() -> Result<()> {
+        struct NoVolumes;
+        impl Host for NoVolumes {
+            fn label(&self) -> &'static str {
+                "test"
+            }
+            fn scan(&self) -> Result<Vec<crate::files::Port>> {
+                anyhow::bail!("manual scan")
+            }
+        }
+        let temp = tempfile::tempdir()?;
+        Demo::create(temp.path())?;
+        for (argv, expected) in [
+            (vec!["set", "missing"], "找不到指定的 profile ID"),
+            (vec!["set", "missing", "--no-auto-mount"], "manual scan"),
+        ] {
+            let (opts, cmd) = Cli::try_parse_from(argv)?.resolve()?;
+            let err = opts
+                .execute(cmd, temp.path().join("state"), &NoVolumes)
+                .unwrap_err();
+            assert!(err.to_string().contains(expected), "{err:#}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unmount_failure_is_a_command_failure_even_after_a_verified_write() -> Result<()> {
+        for argv in [vec!["undo"], vec!["set", "central", "--json"]] {
+            let (opts, _) = Cli::try_parse_from(argv)?.resolve()?;
+            let outcome = Outcome {
+                changed: true,
+                replug: true,
+                unmount_failed: true,
+                message: "已写入并校验。卸载失败，请勿拔线。".into(),
+            };
+            assert_eq!(opts.report(outcome, Some(&State::default()))?, 2);
+        }
+        Ok(())
     }
 }

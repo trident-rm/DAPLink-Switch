@@ -91,6 +91,8 @@ fn no_command(_: &Volumes, _: Action, _: Option<&Block>, _: &Path) -> Result<()>
     panic!("unexpected mount command")
 }
 
+mod cli;
+
 #[test]
 fn hot_switch_and_undo_use_the_verified_mount_and_skip_noops() -> Result<()> {
     let f = Fixture::connected()?;

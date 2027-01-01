@@ -2,7 +2,7 @@
 mod record;
 mod session;
 
-pub use session::Session;
+pub use session::{write, Session};
 
 use super::{block, device_number, Block, Mount, MOUNTINFO, SYS_BLOCK};
 use crate::{
@@ -595,13 +595,14 @@ impl Volumes<'_> {
     }
 }
 
+fn interactive(json: bool) -> bool {
+    !json && io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal()
+}
+
 pub fn change(home: &Path, filter: &Filter, json: bool, request: Request) -> Result<Outcome> {
     let _lock = files::session_lock(home)?;
     let volumes = Volumes::system(home);
-    let interactive = !json
-        && io::stdin().is_terminal()
-        && io::stdout().is_terminal()
-        && io::stderr().is_terminal();
+    let interactive = interactive(json);
     volumes.change(request, filter, ids().0, |op, disk, root| {
         volumes.execute(
             op,
@@ -756,7 +757,7 @@ fn preserve_mount(step: Restart) -> Result<()> {
     // external mounts in that case without taking ownership of them.
     ensure!(
         matches!(step, Restart::Poll),
-        "需要重启主机，TUI 不会卸载已有挂载。"
+        "需要重启主机，已保留已有挂载。"
     );
     Ok(())
 }

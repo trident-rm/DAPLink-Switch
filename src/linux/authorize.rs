@@ -2,7 +2,7 @@
 use anyhow::{ensure, Context, Result};
 use std::{io, process::Command};
 
-pub(super) fn sudo() -> Result<()> {
+pub(crate) fn sudo() -> Result<()> {
     anstream::eprintln!("DAPLink · 自动挂载或卸载配置盘需要 sudo 授权。");
     let status = run(Command::new("/usr/bin/sudo").arg("-v"))?;
     ensure!(status.success(), "sudo 授权失败或已取消。");
@@ -14,7 +14,7 @@ fn run(command: &mut Command) -> Result<std::process::ExitStatus> {
     // exec resets a caught signal to its default disposition in the child.
     extern "C" fn interrupted(_: libc::c_int) {}
     // SAFETY: both sigaction values are initialized and the handler is a
-    // static, async-signal-safe C function. Only the UI thread changes SIGINT.
+    // static, async-signal-safe C function. Only the foreground thread changes SIGINT.
     let previous = unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = interrupted as *const () as libc::sighandler_t;

@@ -1,6 +1,6 @@
 //! The terminal owns the visible selection. The worker never picks a target.
 #[cfg(target_os = "linux")]
-mod authorize;
+use crate::linux::authorize;
 mod clipboard;
 mod copy;
 mod mouse;

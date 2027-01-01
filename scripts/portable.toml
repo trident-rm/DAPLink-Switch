@@ -6,7 +6,7 @@ unplug = '若提示手动插拔，直接重新插拔主机。'
 launch = '''
 在解压目录以普通用户运行 `./dap tui`。WSL 2 每次接入后都要从 Windows [转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。
 
-默认按需挂载，读写后立即释放临时挂载。需要授权时按 `sudo` 提示操作。用 `./dap tui --no-auto-mount` 可关闭自动挂卸。'''
+TUI、`./dap set` 和 `./dap undo` 默认按需挂载，读写后立即释放临时挂载。需要授权时按 `sudo` 提示操作。加 `--no-auto-mount` 可关闭按需挂载，详见[挂卸说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)。'''
 unplug = '''
 TUI 可以对临时挂载的主机请求热切换或重启。已有挂载只允许热切换。需要手动插拔时，按当前设备的提示操作。
 

@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod authorize;
 pub mod mount;
 
 const MOUNTINFO: &str = "/proc/self/mountinfo";

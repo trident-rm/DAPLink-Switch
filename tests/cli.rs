@@ -68,13 +68,20 @@ fn help_matches_each_command() {
     assert!(set.contains("master") && set.contains("usb") && set.contains("slave"));
     assert!(set.contains("写入并校验成功后"));
     assert!(set.contains("配套固件") && set.contains("手动插拔"));
-    assert!(set.contains("Linux 和 WSL 2 执行 dap set 前需挂载配置盘"));
+    let undo = help(&["help", "undo"]);
+    assert!(undo.contains("--expect"));
+    for write in [set, undo] {
+        assert_eq!(write.contains("--no-auto-mount"), cfg!(target_os = "linux"));
+        #[cfg(target_os = "linux")]
+        assert!(
+            write.contains("按需挂载") && write.contains("已有挂载") && write.contains("重启前")
+        );
+    }
     let tui = help(&["tui", "--help"]);
     assert!(tui.contains("烧录器主机") && tui.contains("只有一台时自动选中"));
     assert_eq!(tui.contains("--no-auto-mount"), cfg!(target_os = "linux"));
     assert_eq!(root.contains("--no-auto-mount"), cfg!(target_os = "linux"));
-    assert!(!set.contains("--no-auto-mount"));
-    assert!(help(&["help", "undo"]).contains("--expect"));
+    assert!(!help(&["status", "-h"]).contains("--no-auto-mount"));
     assert!(!help(&["status", "-h"]).contains("--expect"));
     assert!(!help(&["tui", "-h"]).contains("--json"));
     let config = help(&["config", "--help"]);
@@ -376,6 +383,7 @@ fn status_is_a_fresh_demo_each_time() {
     let s = cli(&["status"], 0);
     assert_eq!(s["State"]["Profiles"].as_array().unwrap().len(), 3);
     assert_eq!(s["State"]["Devices"][0]["Serial"], "0000DEAD");
+    assert!(s["State"]["Devices"][0].get("MountStatus").is_none());
     assert_eq!(
         s["State"]["Devices"][0]["ProfileMatches"][0]["Id"],
         "trident"

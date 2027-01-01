@@ -24,10 +24,6 @@ pub struct Cli {
     /// 本次 TUI 关闭鼠标操作，保留终端原生的文本选择
     #[arg(long)]
     no_mouse: bool,
-    /// 本次 TUI 只使用已有挂载，关闭按需挂卸和残留清理
-    #[cfg(target_os = "linux")]
-    #[arg(long)]
-    no_auto_mount: bool,
     #[command(flatten)]
     before: WriteArgs,
     #[command(subcommand)]
@@ -93,6 +89,12 @@ pub(super) struct Query {
 
 #[derive(Args, Default)]
 pub(super) struct WriteArgs {
+    /// 只使用已有挂载，关闭按需挂载和残留清理（TUI / set / undo）
+    ///
+    /// set 和 undo 将沿用手动挂载流程，软件重启前仍会尝试卸载，重连后尝试恢复挂载。
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    pub no_auto_mount: bool,
     #[command(flatten)]
     pub query: Query,
     /// 核对当前无线地址，8 位十六进制
@@ -126,7 +128,7 @@ pub(super) enum Command {
     Sync(SyncArgs),
     /// 应用 profile 并切到 master 模式，例如 dap set shared/central
     #[command(
-        after_help = "支持 master、usb 和 slave。即使地址和速率相同，也会将 usb 或 slave 改为 master。\nID 重名时用 local/ 或 shared/ 限定来源，仍重名时请在 TUI 逐行选择。\nLinux 和 WSL 2 执行 dap set 前需挂载配置盘。写入并校验成功后，配套固件可自动生效。\n若提示手动插拔，Linux 和 WSL 2 请先卸载仍挂载的配置盘，macOS 请先弹出配置盘。"
+        after_help = "支持 master、usb 和 slave。即使地址和速率相同，也会将 usb 或 slave 改为 master。\nID 重名时用 local/ 或 shared/ 限定来源，仍重名时请在 TUI 逐行选择。\n写入并校验成功后，配套固件可自动生效。Linux 和 WSL 2 默认按需挂载，完成后释放临时盘，已有挂载只请求热切换。\n若提示手动插拔，Linux 和 WSL 2 请先卸载仍挂载的配置盘，macOS 请先弹出配置盘。"
     )]
     Set {
         /// 运行 dap list 查看可用的 profile ID
@@ -136,7 +138,7 @@ pub(super) enum Command {
     },
     /// 撤销烧录器主机本次连接中的最近一次切换，恢复原模式
     #[command(
-        after_help = "热切换成功后仍可撤销。软件重启或重新插拔后，旧连接的撤销记录失效。\nLinux 和 WSL 2 执行 dap undo 前需挂载配置盘。撤销后请按提示核对生效结果。"
+        after_help = "热切换成功后仍可撤销。软件重启或重新插拔后，旧连接的撤销记录失效。\nLinux 和 WSL 2 默认按需挂载，完成后释放临时盘，已有挂载只请求热切换。撤销后请按提示核对生效结果。"
     )]
     Undo(WriteArgs),
     /// 终端界面，滚轮选机或预览，单击配置直接写入，也可用 Tab、↑↓ 和 Enter
@@ -195,12 +197,14 @@ impl Cli {
             tui.no_mouse = true;
         }
         #[cfg(target_os = "linux")]
-        if self.no_auto_mount {
-            let Command::Tui(tui) = &mut command else {
-                anyhow::bail!("--no-auto-mount 只能用于交互式 TUI。");
+        if before.no_auto_mount {
+            let disabled = match &mut command {
+                Command::Tui(tui) => &mut tui.no_auto_mount,
+                Command::Set { args, .. } | Command::Undo(args) => &mut args.no_auto_mount,
+                _ => anyhow::bail!("--no-auto-mount 只能用于 TUI、set 或 undo。"),
             };
-            ensure!(!tui.no_auto_mount, "--no-auto-mount 请只指定一次。");
-            tui.no_auto_mount = true;
+            ensure!(!*disabled, "--no-auto-mount 请只指定一次。");
+            *disabled = true;
         }
         if let Command::Set { args, .. } | Command::Undo(args) = &mut command {
             merge(&mut args.expect, before.expect, "--expect")?;
@@ -279,34 +283,29 @@ fn mouse_capture_is_the_tui_default_only() -> Result<()> {
 
 #[cfg(all(test, target_os = "linux"))]
 #[test]
-fn automatic_mounts_are_the_tui_default_only() -> Result<()> {
-    for (args, disabled) in [
-        (vec!["tui"], false),
-        (vec!["tui", "--no-auto-mount"], true),
-        (vec!["--no-auto-mount", "tui"], true),
-    ] {
-        let (_, command) = Cli::try_parse_from(args)?.resolve()?;
-        let Command::Tui(tui) = command else {
-            panic!("expected TUI")
-        };
-        assert_eq!(tui.no_auto_mount, disabled);
-    }
-    for other in ["status", "list", "set", "undo", "sync", "mount", "unmount"] {
-        let mut args = vec![other];
-        if other == "set" {
-            args.push("central");
-        }
-        let mut prefix = vec!["--no-auto-mount"];
+fn automatic_mounts_default_on_for_tui_and_writes_only() -> Result<()> {
+    let flag = "--no-auto-mount";
+    for args in [vec!["tui"], vec!["set", "central"], vec!["undo"]] {
+        let mut prefix = vec![flag];
         prefix.extend_from_slice(&args);
+        let mut suffix = args.clone();
+        suffix.push(flag);
+        for (argv, disabled) in [(args, false), (prefix.clone(), true), (suffix, true)] {
+            let (_, command) = Cli::try_parse_from(argv)?.resolve()?;
+            let actual = match command {
+                Command::Tui(tui) => tui.no_auto_mount,
+                Command::Set { args, .. } | Command::Undo(args) => args.no_auto_mount,
+                _ => panic!("expected TUI or write"),
+            };
+            assert_eq!(actual, disabled);
+        }
+        prefix.push(flag);
         assert!(Cli::try_parse_from(prefix)?.resolve().is_err());
-        args.push("--no-auto-mount");
-        assert!(Cli::try_parse_from(args).is_err());
     }
-    assert!(
-        Cli::try_parse_from(["--no-auto-mount", "tui", "--no-auto-mount"])?
-            .resolve()
-            .is_err()
-    );
+    for other in ["status", "list", "config", "sync", "mount", "unmount"] {
+        assert!(Cli::try_parse_from([flag, other])?.resolve().is_err());
+        assert!(Cli::try_parse_from([other, flag]).is_err());
+    }
     Ok(())
 }
 

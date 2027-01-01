@@ -13,13 +13,21 @@ use std::{
 };
 
 #[cfg(target_os = "linux")]
-#[derive(Default, Debug, Clone, Copy, PartialEq)]
+#[derive(Serialize, Default, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
 pub enum MountStatus {
     #[default]
     Manual,
     Existing,
     Unmounted,
     UnmountFailed,
+}
+
+#[cfg(target_os = "linux")]
+impl MountStatus {
+    fn is_manual(&self) -> bool {
+        *self == Self::Manual
+    }
 }
 
 #[derive(Serialize, Default, Debug, Clone, PartialEq)]
@@ -39,7 +47,7 @@ pub struct Device {
     #[serde(skip)]
     pub port: Port,
     #[cfg(target_os = "linux")]
-    #[serde(skip)]
+    #[serde(rename = "MountStatus", skip_serializing_if = "MountStatus::is_manual")]
     pub mount: MountStatus,
 }
 
@@ -337,7 +345,7 @@ impl Engine<'_> {
         )
     }
 
-    // The Linux TUI holds the same lock over mount, I/O and unmount.
+    // Linux automatic mounts hold the same lock over mount, I/O and unmount.
     pub fn switch_locked(
         &self,
         filter: &Filter,
