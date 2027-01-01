@@ -7,10 +7,10 @@
 
 ## 安装
 
-用 [Cargo](https://rustup.rs/) 安装 v3.6.0 正式版。搭配支持[免插拔切换](#免插拔切换)的主机固件，可在写入后自动应用配置。使用原厂固件时，请按提示手动插拔。
+用 [Cargo](https://rustup.rs/) 安装 v3.7.0 正式版。搭配支持[免插拔切换](#免插拔切换)的主机固件，可在写入后自动应用配置。使用原厂固件时，请按提示手动插拔。
 
 ```sh
-cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.6.0 --locked
+cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.7.0 --locked
 ```
 
 <details>

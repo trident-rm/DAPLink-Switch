@@ -1,6 +1,6 @@
 [package]
 name = "daplink-switch"
-version = "3.6.0"
+version = "3.7.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Horco V208 wireless DAPLink profile switcher for Windows, WSL, Linux and macOS"
