@@ -8,12 +8,11 @@ use crate::{
     config,
     control::{self, Restart},
     engine::{Action as Change, Device, Engine, Host, MountPoint, MountStatus, Outcome, State},
-    files,
+    files::{self, SessionLock},
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     fmt,
-    fs::File,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -542,7 +541,7 @@ impl<'a> Session<'a> {
         Ok((port, outcome))
     }
 
-    fn open(&self, probe: &Probe, batch: &mut Batch) -> Result<(File, Option<Attached>)> {
+    fn open(&self, probe: &Probe, batch: &mut Batch) -> Result<(SessionLock, Option<Attached>)> {
         let disk = &probe.disk;
         let exact = exact(&disk.usb);
         let filter = if self.filter.active() {
@@ -662,7 +661,12 @@ impl<'a> Session<'a> {
         result.transpose()
     }
 
-    fn unmount(&self, owned: &Owned, mut lock: Option<File>, batch: &mut Batch) -> Result<()> {
+    fn unmount(
+        &self,
+        owned: &Owned,
+        mut lock: Option<SessionLock>,
+        batch: &mut Batch,
+    ) -> Result<()> {
         let v = &self.volumes;
         batch.authorized(|run| {
             let _lock = match lock.take() {
@@ -673,7 +677,7 @@ impl<'a> Session<'a> {
         })
     }
 
-    fn release(&mut self, mut owned: Owned, lock: Option<File>, batch: &mut Batch) {
+    fn release(&mut self, mut owned: Owned, lock: Option<SessionLock>, batch: &mut Batch) {
         if let Err(err) = self.unmount(&owned, lock, batch) {
             owned.failed(&err);
             self.pending.push(owned);

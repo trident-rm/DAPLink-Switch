@@ -343,7 +343,7 @@ impl Engine<'_> {
         filter: &Filter,
         d: &Device,
         action: Action,
-        _lock: &fs::File,
+        _lock: &files::SessionLock,
         activate: impl FnOnce(&Port, &config::Config, &[u8]) -> Result<Option<String>>,
     ) -> Result<Outcome> {
         let p = &d.port;

@@ -95,9 +95,27 @@ fn open(path: &Path, write: bool, create_lock: bool, dev: Option<u64>) -> Result
 pub fn locked_conf(p: &Port) -> Result<File> {
     open(&p.path(), true, false, p.dev)
 }
-pub fn session_lock(home: &Path) -> Result<File> {
+
+pub struct SessionLock {
+    _file: File,
+}
+
+#[cfg(unix)]
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // A concurrent clipboard helper may inherit the descriptor until exec.
+        // Unlock here so the next operation needn't wait for the last close.
+        // SAFETY: the guard still owns the open file for the duration of flock.
+        unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+pub fn session_lock(home: &Path) -> Result<SessionLock> {
     fs::create_dir_all(home)?;
-    open(&home.join("switch.lock"), true, true, None).context("另一窗口可能正在操作，请稍后再试。")
+    let file = open(&home.join("switch.lock"), true, true, None)
+        .context("另一窗口可能正在操作，请稍后再试。")?;
+    Ok(SessionLock { _file: file })
 }
 
 pub fn read_fd(f: &mut File, limit: usize) -> Result<Vec<u8>> {
@@ -250,4 +268,18 @@ pub fn backup(
     let path = dir.join(format!("{stamp:020}{suffix}"));
     save(&path, data).context("备份失败，已停止切换。")?;
     Ok(path)
+}
+
+#[cfg(unix)]
+#[test]
+fn session_lock_ends_even_if_a_child_inherited_the_descriptor() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let lock = session_lock(home.path())?;
+    // A descriptor inherited between fork and exec shares the same open file.
+    let inherited = lock._file.try_clone()?;
+    assert!(session_lock(home.path()).is_err());
+    drop(lock);
+    let _next = session_lock(home.path())?;
+    drop(inherited);
+    Ok(())
 }
