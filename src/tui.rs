@@ -1,6 +1,8 @@
 //! The terminal owns the visible selection. The worker never picks a target.
 #[cfg(target_os = "linux")]
 mod authorize;
+mod clipboard;
+mod copy;
 mod mouse;
 mod paste;
 mod render;
@@ -44,33 +46,43 @@ impl Terminal {
             "dap tui 需要交互式终端。脚本请使用 dap status --json。"
         );
         terminal::enable_raw_mode()?;
-        let guard = Self {
+        let mut guard = Self {
             colors: anstream::AutoStream::choice(&io::stdout()) != anstream::ColorChoice::Never,
-            mouse,
+            mouse: false,
         };
         crossterm::style::force_color_output(guard.colors);
         execute!(io::stdout(), EnterAlternateScreen, Hide)?;
         #[cfg(unix)]
         execute!(io::stdout(), event::EnableBracketedPaste)?;
-        if mouse {
+        guard.capture_mouse(mouse)?;
+        Ok(guard)
+    }
+
+    fn capture_mouse(&mut self, enabled: bool) -> io::Result<()> {
+        if enabled == self.mouse {
+            return Ok(());
+        }
+        if enabled {
+            self.mouse = true;
             execute!(
                 io::stdout(),
                 event::EnableMouseCapture,
                 event::EnableFocusChange
             )?;
+        } else {
+            execute!(
+                io::stdout(),
+                event::DisableFocusChange,
+                event::DisableMouseCapture
+            )?;
+            self.mouse = false;
         }
-        Ok(guard)
+        Ok(())
     }
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
-        if self.mouse {
-            let _ = execute!(
-                io::stdout(),
-                event::DisableFocusChange,
-                event::DisableMouseCapture
-            );
-        }
+        let _ = self.capture_mouse(false);
         #[cfg(unix)]
         let _ = execute!(io::stdout(), event::DisableBracketedPaste);
         if self.colors {
@@ -85,6 +97,7 @@ impl Drop for Terminal {
 struct Screen {
     view: View,
     mouse: mouse::Mouse,
+    copy: copy::State,
     paste: Option<paste::Page>,
     notice: Option<Result<String>>,
     lost_connection: bool,
@@ -105,6 +118,7 @@ impl Screen {
         }
         self.mouse.cancel();
         self.view.update(update.state);
+        self.update_copy();
         if let Some(result) = update.result {
             self.writing = false;
             self.lost_connection = false;
@@ -159,19 +173,30 @@ impl Screen {
 
     fn event(&mut self, event: Event, requests: &SyncSender<Request>) -> Result<bool> {
         self.mouse.cancel();
-        if let Some(page) = &mut self.paste {
+        if let Some(page) = self.paste.as_mut().filter(|_| !self.copy.captures_input()) {
             if page.handle(event, requests)? {
                 self.paste = None;
             }
         } else if let Event::Key(key) = event {
             if key.kind == KeyEventKind::Press && !self.writing {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'Q'))
-                    || key.modifiers.contains(KeyModifiers::CONTROL)
-                        && key.code == KeyCode::Char('c')
-                {
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+                    return Ok(true);
+                }
+                if self.copy.captures_input() {
+                    if !self.reading || key.code == KeyCode::Esc {
+                        self.copy.handle(key.code);
+                    }
+                    return Ok(false);
+                }
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'Q')) {
                     return Ok(true);
                 }
                 if !self.reading {
+                    if matches!(key.code, KeyCode::Char('c' | 'C'))
+                        && !(key.modifiers - KeyModifiers::SHIFT).is_empty()
+                    {
+                        return Ok(false);
+                    }
                     if matches!(key.code, KeyCode::Enter | KeyCode::Char('u' | 'U'))
                         && !render::fits(terminal::size()?)
                     {
@@ -185,6 +210,10 @@ impl Screen {
     }
 
     fn key(&mut self, code: KeyCode, requests: &SyncSender<Request>) -> Result<()> {
+        if matches!(code, KeyCode::Char('c' | 'C')) {
+            self.start_copy();
+            return Ok(());
+        }
         self.notice = None;
         self.lost_connection = false;
         match code {
@@ -227,14 +256,17 @@ impl Screen {
                     },
                 }
             }
-            _ => self.view.navigate(code),
+            _ => {
+                self.view.navigate(code);
+                self.update_copy();
+            }
         }
         Ok(())
     }
 }
 
 fn interact(
-    terminal: Terminal,
+    mut terminal: Terminal,
     host: &dyn Host,
     requests: SyncSender<Request>,
     updates: Receiver<Message>,
@@ -245,10 +277,14 @@ fn interact(
         ..Screen::default()
     };
     let mut renderer = render::Renderer::new(terminal.colors);
-    #[cfg(target_os = "linux")]
-    let mut terminal = terminal;
     let mut dirty = false;
     loop {
+        if screen.copy.poll(Instant::now(), &mut io::stdout()) {
+            screen.mouse.cancel();
+            screen.update_copy();
+            dirty = true;
+        }
+        terminal.capture_mouse(screen.mouse.enabled && !screen.copy.manual())?;
         match updates.try_recv() {
             Ok(Message::Update(update)) => dirty |= screen.receive(*update),
             #[cfg(target_os = "linux")]
@@ -262,6 +298,10 @@ fn interact(
                 // Never route a paste into a password prompt.
                 if screen.paste.is_some() {
                     let _ = reply.send(Err(anyhow::anyhow!("请退出导入页后按 R 授权。")));
+                    continue;
+                }
+                if screen.copy.captures_input() {
+                    let _ = reply.send(Err(anyhow::anyhow!("请退出复制页后按 R 授权。")));
                     continue;
                 }
                 screen.mouse.cancel();
@@ -285,7 +325,7 @@ fn interact(
         }
         match event::read()? {
             Event::Mouse(mouse) => {
-                if !screen.mouse.enabled {
+                if !terminal.mouse {
                     continue;
                 }
                 // The import page can have a pending redraw after a paste.
@@ -310,6 +350,17 @@ fn interact(
                 }
             }
             other => {
+                // Do not copy a target the user cannot see during resizing.
+                if let Event::Key(key) = &other {
+                    let copy = matches!(key.code, KeyCode::Char('c' | 'C'))
+                        && !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && screen.paste.is_none();
+                    let confirm = key.code == KeyCode::Enter && screen.copy.captures_input();
+                    if (copy || confirm) && !renderer.current()? {
+                        dirty = true;
+                        continue;
+                    }
+                }
                 if screen.event(other, &requests)? {
                     break;
                 }

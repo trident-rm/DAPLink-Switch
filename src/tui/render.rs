@@ -1,4 +1,5 @@
 mod bars;
+mod copy;
 mod import;
 mod line;
 
@@ -383,7 +384,13 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     }
     space(&mut lines, 8);
     let usb = device_detail(screen, &cols);
-    lines.push(Line::new(&format!("  {}", clip(&usb, width - 2)), DIM));
+    let button = copy::Button::new(screen, width, false);
+    let mut detail = Line::new(
+        &format!("  {}", clip(&usb, width - 2 - button.space())),
+        DIM,
+    );
+    button.paint(&mut detail);
+    lines.push(detail);
     if interactive && devices.len() > 1 {
         for line in &mut lines[device_heading..] {
             line.list = Some(List::Devices);
@@ -505,12 +512,14 @@ impl Renderer {
     fn frame(screen: &mut Screen, label: &str, size: (u16, u16), width: usize) -> Vec<Line> {
         let rows = usize::from(size.1);
         if !fits(size) {
-            let msg = if screen.paste.is_some() {
+            let msg = if screen.paste.is_some() || screen.copy.captures_input() {
                 "请放大终端至 40 × 13，Esc 返回"
             } else {
                 "请放大终端至 40 × 13，Q 退出"
             };
             vec![Line::new(&clip(msg, width), Paint(Amber, Navy))]
+        } else if let Some(lines) = copy::dialog(screen, width, rows) {
+            lines
         } else if let Some(page) = &mut screen.paste {
             paste_layout(page, screen.demo, width, rows, screen.mouse.hot_key())
         } else {

@@ -29,6 +29,135 @@ rate = "keep"
 }
 
 #[test]
+fn copy_uses_the_full_diagnostic_path_without_dismissing_notices_or_accessing_usb() -> Result<()> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut screen = Screen::default();
+    let path = "/run/daplink-switch-1000-FAED-4874-0123ABCD-1-2";
+    screen.view.state.warning = format!("请手动核对挂载点 {path}。");
+    screen
+        .view
+        .state
+        .mount_issues
+        .push(crate::engine::MountPoint {
+            usb: crate::usb::Usb::probe("faed", "4874", "0123ABCD", "1-2").unwrap(),
+            root: path.into(),
+            label: "挂载失败",
+        });
+    screen.notice = Some(Ok("请勿拔线".into()));
+    screen.lost_connection = true;
+    screen.event(Event::Key(KeyCode::Char('C').into()), &tx)?;
+    let copy::State::Requested(point) = &screen.copy else {
+        panic!("no copy")
+    };
+    assert_eq!(point.root, PathBuf::from(path));
+    assert!(screen.notice.is_some() && screen.lost_connection);
+    assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn chooser_deduplicates_by_path_and_keeps_enter_after_disconnect() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let demo = Demo::create(dir.path())?;
+    let engine = Engine {
+        home: dir.path().join("state"),
+        host: &demo,
+    };
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut screen = Screen::default();
+    let mut initial = engine.state()?;
+    let warning = crate::engine::MountPoint {
+        usb: crate::usb::Usb::probe("faed", "4874", "0123ABCD", "1-2").unwrap(),
+        root: "/run/stale".into(),
+        label: "卸载失败",
+    };
+    initial.mount_issues = vec![warning.clone(), warning.clone()];
+    screen.view.update(initial);
+    screen.view.select_profile(1);
+    let key = |s: &mut Screen, code: KeyCode| s.event(Event::Key(code.into()), &tx);
+    key(&mut screen, KeyCode::Char('c'))?;
+    let copy::State::Choose { points, selected } = &screen.copy else {
+        panic!("no chooser")
+    };
+    assert_eq!(*selected, Some(0));
+    assert_eq!(points.len(), 2);
+    assert_eq!(points[0], warning);
+    assert_eq!(points[1].root, demo.0);
+    screen.reading = true;
+    key(&mut screen, KeyCode::Enter)?;
+    assert!(matches!(screen.copy, copy::State::Choose { .. }));
+    screen.reading = false;
+    key(&mut screen, KeyCode::Down)?;
+    screen.receive(Update {
+        state: engine.state()?,
+        result: None,
+        synced: None,
+    });
+    key(&mut screen, KeyCode::Enter)?;
+    assert!(matches!(
+        screen.copy,
+        copy::State::Choose { selected: None, .. }
+    ));
+    key(&mut screen, KeyCode::Down)?;
+    key(&mut screen, KeyCode::Enter)?;
+    let copy::State::Requested(point) = &screen.copy else {
+        panic!("no copy")
+    };
+    assert_eq!(point.root, demo.0);
+    assert_eq!(screen.view.preview().unwrap().id, "central");
+    assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn confirmed_and_unconfirmed_copies_keep_the_underlying_warning() -> Result<()> {
+    let mut screen = Screen::default();
+    let (tx, rx) = mpsc::sync_channel(1);
+    screen
+        .view
+        .state
+        .mount_issues
+        .push(crate::engine::MountPoint {
+            root: "/run/abc".into(),
+            usb: Default::default(),
+            label: "挂载失败",
+        });
+    screen.view.state.warning = "请手动核对挂载点 /run/abc。".into();
+    let now = Instant::now();
+    let mut out = Vec::new();
+    for confirmed in [true, false] {
+        screen.event(Event::Key(KeyCode::Char('c').into()), &tx)?;
+        let copy::State::Requested(point) = &screen.copy else {
+            panic!("no copy")
+        };
+        screen.copy = copy::State::finish(
+            point.clone(),
+            if confirmed { Ok(()) } else { Err("不可用") },
+            now,
+            &mut out,
+        );
+        if confirmed {
+            assert!(out.is_empty());
+            assert!(!screen
+                .copy
+                .poll(now + Duration::from_millis(1999), &mut out));
+            assert!(screen.copy.poll(now + Duration::from_secs(2), &mut out));
+            assert!(matches!(screen.copy, copy::State::Idle));
+        } else {
+            #[cfg(unix)]
+            assert_eq!(out, b"\x1b]52;c;L3J1bi9hYmM=\x1b\\");
+            assert!(screen.copy.manual());
+            screen.event(Event::Key(KeyCode::Enter.into()), &tx)?;
+            assert!(!screen.event(Event::Key(KeyCode::Esc.into()), &tx)?);
+            assert!(!screen.copy.captures_input());
+        }
+        assert!(screen.view.state.warning.contains("手动核对"));
+        assert!(rx.try_recv().is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn offline_scan_failure_and_filter_errors_keep_local_profiles() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let probes = Probes::default();

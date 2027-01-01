@@ -159,6 +159,24 @@ pub(super) fn clip(text: &str, width: usize) -> String {
     }
 }
 
+// Spaces and punctuation in file names are significant, including on both
+// sides of a line break. Do not apply the prose wrapper's trimming rules.
+pub(super) fn path_rows(path: &std::path::Path, width: usize, limit: usize) -> Vec<String> {
+    let text = clean(&path.to_string_lossy());
+    let mut rest = text.as_str();
+    let mut rows = Vec::new();
+    while !rest.is_empty() {
+        if rows.len() + 1 == limit {
+            rows.push(clip(rest, width));
+            break;
+        }
+        let row = prefix(rest, width);
+        rows.push(row.to_owned());
+        rest = &rest[row.len()..];
+    }
+    rows
+}
+
 pub(super) fn wrap(text: &str, width: usize, rows: usize) -> Vec<String> {
     if rows == 0 {
         return Vec::new();

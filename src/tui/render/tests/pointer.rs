@@ -41,6 +41,59 @@ fn locate(renderer: &Renderer, target: Target) -> MouseEvent {
 }
 
 #[test]
+fn mount_copy_button_and_chooser_share_mouse_and_keyboard_targets() -> anyhow::Result<()> {
+    let mut screen = two_hosts()?;
+    screen.demo = false;
+    screen.view.select_device(0);
+    let (tx, rx) = mpsc::sync_channel(1);
+    let button = Target::Key(KeyCode::Char('c'));
+    let now = Instant::now();
+    let click = |screen: &mut Screen, target, time| -> anyhow::Result<()> {
+        let rendered = frame(screen, (40, 13));
+        let pos = locate(&rendered, target);
+        for kind in [Down(Left), Up(Left)] {
+            screen.mouse_event(MouseEvent { kind, ..pos }, rendered.hit(pos), time, &tx)?;
+        }
+        Ok(())
+    };
+    let normal = frame(&mut screen, (80, 24));
+    let usb = &normal.previous[locate(&normal, button).row as usize].text;
+    assert!(usb.contains("SN 0000DEAD") && usb.contains("C 复制挂载点"));
+    let path = "/run/daplink-switch-1000-FAED-4873-0000DEAD-1-2";
+    screen
+        .view
+        .state
+        .mount_issues
+        .push(crate::engine::MountPoint {
+            usb: screen.view.state.devices[1].usb.clone(),
+            root: path.into(),
+            label: "挂载失败",
+        });
+    screen.view.state.warning = format!("自动挂载失败，按 R 重试。请手动核对挂载点 {path}。");
+    for size in [(40, 13), (80, 24), (120, 30)] {
+        let renderer = frame(&mut screen, size);
+        let pos = locate(&renderer, button);
+        assert!(pos.row > locate(&renderer, Target::Profile(0)).row);
+        assert!(renderer
+            .previous
+            .iter()
+            .all(|l| l.text.width() <= Renderer::bounds(size.0).1));
+    }
+    click(&mut screen, button, now)?;
+    let choices = frame(&mut screen, (40, 13));
+    assert!(choices.previous[0].text.contains("选择要复制的挂载点"));
+    assert!(choices.previous.iter().all(|l| l.text.width() <= 38));
+    click(&mut screen, Target::Mount(0), now + Duration::from_secs(1))?;
+    let crate::tui::copy::State::Requested(point) = &screen.copy else {
+        panic!("no copy")
+    };
+    assert_eq!(point.root, std::path::Path::new(path));
+    assert_eq!(screen.view.device().unwrap().usb.bus_id, "1-1");
+    assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
 fn hover_only_repaints_the_clickable_row_and_never_changes_enter() -> anyhow::Result<()> {
     let mut screen = two_hosts()?;
     let (tx, rx) = mpsc::sync_channel(1);

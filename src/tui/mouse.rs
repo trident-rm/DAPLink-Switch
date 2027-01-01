@@ -14,6 +14,7 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 pub(super) enum Target {
     Device(usize),
     Profile(usize),
+    Mount(usize),
     Key(KeyCode),
 }
 
@@ -120,13 +121,16 @@ impl Screen {
                 mouse.cancel();
                 let down = event.kind == ScrollDown;
                 let key = if down { KeyCode::Down } else { KeyCode::Up };
-                if let Some(page) = &mut self.paste {
+                if self.copy.captures_input() {
+                    self.copy.handle(key);
+                } else if let Some(page) = &mut self.paste {
                     page.handle(Event::Key(key.into()), requests)?;
                 } else {
                     match hit.list {
                         Some(List::Devices) => {
                             self.notice = None;
                             self.view.step_device(down);
+                            self.update_copy();
                         }
                         Some(List::Profiles) => self.key(key, requests)?,
                         None => return Ok(redraw(highlighted)),
@@ -152,7 +156,8 @@ impl Screen {
                     return Ok(Effect::Quit);
                 }
             }
-            _ if self.paste.is_some() => return Ok(Effect::None),
+            Target::Mount(row) => self.copy.choose(row),
+            _ if self.paste.is_some() || self.copy.captures_input() => return Ok(Effect::None),
             Target::Device(row) => {
                 self.view.select_device(row);
                 self.notice = None;
@@ -165,6 +170,7 @@ impl Screen {
                 }
             }
         }
+        self.update_copy();
         Ok(Effect::Redraw)
     }
 }

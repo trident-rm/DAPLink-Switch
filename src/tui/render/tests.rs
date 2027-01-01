@@ -50,6 +50,65 @@ fn narrow_import_page_wraps_the_full_link_and_keeps_exit_visible() {
 }
 
 #[test]
+fn copy_feedback_follows_the_original_selection_and_hides_without_a_mount() -> anyhow::Result<()> {
+    let mut screen = two_hosts()?;
+    screen.demo = false;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let has = |s: &mut Screen, text: &str| {
+        Renderer::frame(s, "USB", (80, 24), 76)
+            .iter()
+            .any(|l| l.text.contains(text))
+    };
+    assert!(!has(&mut screen, "复制"));
+    screen.key(KeyCode::Tab, &tx)?;
+    screen.key(KeyCode::Char('c'), &tx)?;
+    let crate::tui::copy::State::Requested(point) = &screen.copy else {
+        panic!("no copy")
+    };
+    screen.copy = crate::tui::copy::State::finish(
+        point.clone(),
+        Ok(()),
+        std::time::Instant::now(),
+        &mut Vec::new(),
+    );
+    assert!(has(&mut screen, "✓ 已复制"));
+    screen.key(KeyCode::Tab, &tx)?;
+    assert!(has(&mut screen, "C 复制挂载点"));
+    screen.view.state.devices[1].port.root.clear();
+    assert!(!has(&mut screen, "复制"));
+    screen.key(KeyCode::Char('c'), &tx)?;
+    assert!(!screen.copy.captures_input() && rx.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn manual_copy_preserves_spaces_at_wrap_boundaries_and_literal_punctuation() {
+    let path = format!("/{}  中文。dir with spaces  ", "x".repeat(37));
+    let mut screen = Screen {
+        copy: crate::tui::copy::State::Manual {
+            point: crate::engine::MountPoint {
+                usb: Default::default(),
+                root: path.clone().into(),
+                label: "挂载失败",
+            },
+            reason: "系统剪贴板写入失败",
+            sent: true,
+            scroll: 0,
+        },
+        ..Screen::default()
+    };
+    let lines = Renderer::frame(&mut screen, "USB", (40, 13), 38);
+    assert!(lines.iter().all(|line| line.text.width() <= 38));
+    assert!(lines.iter().any(|line| line.text.contains("未确认")));
+    assert!(lines.last().unwrap().text.contains("Esc 返回"));
+    let text = lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<String>();
+    assert!(text.contains(&path), "{text}");
+}
+
+#[test]
 fn first_run_and_all_current_rows_fit_the_terminal() -> anyhow::Result<()> {
     let mut screen = Screen::default();
     let lines = layout(&screen, "Linux", 38, 13);

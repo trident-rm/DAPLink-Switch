@@ -283,7 +283,16 @@ fn hint(screen: &Screen, compact: bool) -> &'static str {
 
 pub(super) fn messages(screen: &Screen, width: usize, limit: usize) -> (Vec<Line>, usize) {
     let (label, color, msg) = status(screen, width < 54);
-    let rows = wrap(&msg, width - 8, limit);
+    let button = super::copy::Button::new(screen, width, true);
+    let mut rows = wrap(&msg, width - 8, limit);
+    if rows.last().unwrap().width() + button.space() > width - 8 {
+        if rows.len() < limit {
+            rows.push(String::new());
+        } else {
+            let last = rows.last_mut().unwrap();
+            *last = clip(last, width - 8 - button.space());
+        }
+    }
     let mut reserved = rows.len();
     if let Some(d) = screen
         .view
@@ -299,7 +308,7 @@ pub(super) fn messages(screen: &Screen, width: usize, limit: usize) -> (Vec<Line
             reserved = reserved.max(wrap(&preview, width - 8, limit).len());
         }
     }
-    let lines = rows
+    let mut lines: Vec<_> = rows
         .iter()
         .enumerate()
         .map(|(i, text)| {
@@ -311,5 +320,6 @@ pub(super) fn messages(screen: &Screen, width: usize, limit: usize) -> (Vec<Line
             line
         })
         .collect();
+    button.paint(lines.last_mut().unwrap());
     (lines, reserved)
 }
